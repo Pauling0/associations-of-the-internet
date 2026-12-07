@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Associations of the Internet</title>
+  <meta name="description" content="Sprich einen Satz ein und sieh, was das Internet zu jedem Wort assoziiert: das erste GIF, das GIPHY dazu findet." />
+  <script>
+    // Hosted under a path (…/associations-app): relative files need the trailing slash.
+    if (!location.pathname.endsWith("/") && !location.pathname.endsWith(".html")) {
+      location.replace(location.pathname + "/" + location.search);
+    }
+  </script>
+  <link rel="preload" href="fonts/pixelify-sans.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <main class="app">
+    <header class="header">
+      <h1>Associations of the Internet</h1>
+      <p class="subtitle">Sprich einen Satz ein. Zu jedem Wort erscheint das erste GIF, das das Internet dazu findet.</p>
+    </header>
+
+    <section class="controls" aria-label="Eingabe">
+      <p id="reply-banner" class="reply-banner" hidden>
+        Du antwortest auf die Bilder von jemand anderem.
+        <button type="button" class="link-btn" id="reply-cancel">Doch nicht antworten</button>
+      </p>
+
+      <div class="input-row">
+        <textarea
+          id="text-input"
+          rows="2"
+          placeholder="Hier tippen oder ins Mikrofon sprechen"
+          maxlength="200"
+          aria-label="Dein Satz"
+        ></textarea>
+
+        <button type="button" id="mic-btn" class="btn mic-btn" aria-label="Aufnahme starten" title="Aufnahme starten">
+          <svg class="mic-icon" viewBox="0 0 11 14" width="22" height="28" shape-rendering="crispEdges" aria-hidden="true">
+            <path fill="currentColor" d="M4 0h3v1h1v6h-1v1h-3v-1h-1v-6h1zM1 5h1v3h1v1h1v1h3v-1h1v-1h1v-3h1v3h-1v1h-1v1h-1v1h-1v2h2v1h-5v-1h2v-2h-1v-1h-1v-1h-1v-1h-1z"/>
+          </svg>
+        </button>
+      </div>
+
+      <div class="action-row">
+        <button type="button" id="go-btn" class="btn primary-btn">GIFs zeigen</button>
+
+        <div class="lang-toggle" role="group" aria-label="Sprache des Satzes">
+          <button type="button" class="btn lang-btn active" data-lang="de-DE" aria-pressed="true">Deutsch</button>
+          <button type="button" class="btn lang-btn" data-lang="en-US" aria-pressed="false">English</button>
+        </div>
+      </div>
+
+      <p class="example">
+        Zum Ausprobieren:
+        <button type="button" class="link-btn" id="example-btn" data-lang="en-US"
+          data-text="Shall I compare thee to a summer's day?">Shall I compare thee to a summer's day?</button>
+      </p>
+
+      <p id="status" class="status" role="status" aria-live="polite"></p>
+    </section>
+
+    <section class="stage" aria-label="GIF-Folge">
+      <div class="frame">
+        <div id="gif-container" class="gif-container">
+          <p class="placeholder">Hier läuft gleich deine GIF-Folge.</p>
+        </div>
+      </div>
+
+      <p id="current-word" class="current-word" aria-live="off"></p>
+      <div id="steps" class="steps" aria-hidden="true"></div>
+
+      <div class="player-controls" id="player-controls" hidden>
+        <button type="button" class="btn" id="prev-btn" aria-label="Vorheriges GIF">&lt;</button>
+        <button type="button" class="btn" id="play-btn">Pause</button>
+        <button type="button" class="btn" id="next-btn" aria-label="Nächstes GIF">&gt;</button>
+        <span id="progress" class="progress">0 / 0</span>
+
+        <label class="speed-control" for="speed">
+          Tempo
+          <input type="range" id="speed" min="500" max="3000" step="250" value="1500" />
+          <span id="speed-label">1.5 s</span>
+        </label>
+
+        <button type="button" class="btn" id="share-btn">Link kopieren</button>
+      </div>
+
+      <button type="button" class="btn primary-btn send-btn" id="send-btn" hidden>In die Warteschlange schicken</button>
+    </section>
+
+    <section class="talk" aria-labelledby="talk-title">
+      <h2 id="talk-title">Gespräch in Bildern</h2>
+      <p>
+        Gedacht war die Arbeit als Gespräch: Zwei Menschen reden miteinander und sehen voneinander nur die GIFs.
+        Schick deinen Satz in die Warteschlange, oder antworte auf den Satz von jemand anderem.
+        Den Wortlaut bekommt die andere Seite nie zu sehen.
+      </p>
+      <button type="button" class="btn" id="fetch-btn">Bilder von jemand anderem ansehen</button>
+      <p id="talk-status" class="status" role="status" aria-live="polite"></p>
+
+      <div id="mine" class="mine" hidden>
+        <h3>Deine Nachrichten</h3>
+        <p>Öffne eine Nachricht, um zu sehen, ob jemand geantwortet hat. Die Liste liegt nur in diesem Browser.</p>
+        <ul id="mine-list"></ul>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <p>
+        Die Seite geht auf eine Installation von 2016 zurück:
+        <a href="https://pauling.dev/associations.html">Associations of the Net</a>.
+      </p>
+      <p>
+        Powered by <a href="https://giphy.com" target="_blank" rel="noopener">GIPHY</a>.
+        Ein Projekt von <a href="https://pauling.dev">pauling.dev</a>.
+      </p>
+    </footer>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,438 @@
+/* Associations of the Internet
+   Look: the web as GIFs first met it. Web-safe colours, hard edges,
+   one pixel typeface, the transparency checkerboard as the empty stage. */
+
+@font-face {
+  font-family: "Pixelify Sans";
+  src: url("fonts/pixelify-sans.woff2") format("woff2");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+:root {
+  /* all values from the 216-colour web-safe palette */
+  --page: #cccccc;
+  --paper: #ffffff;
+  --ink: #000000;
+  --dim: #666666;
+  --link: #0000cc;
+  --live: #ff0066;
+  --ok: #006600;
+
+  --px: 2px;                       /* one "pixel" of the interface */
+  --pixel-font: "Pixelify Sans", "Courier New", monospace;
+  --text-font: Verdana, Geneva, "DejaVu Sans", sans-serif;
+  --checker: repeating-conic-gradient(var(--page) 0 25%, var(--paper) 0 50%) 0 0 / 16px 16px;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html {
+  background: var(--page);
+}
+
+body {
+  color: var(--ink);
+  font-family: var(--text-font);
+  font-size: 0.875rem;
+  line-height: 1.6;
+  min-height: 100vh;
+}
+
+.app {
+  max-width: 41rem;
+  margin: 0 auto;
+  padding: 3rem 1.25rem 4rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.75rem;
+}
+
+/* ── Header ─────────────────────────────────────────────── */
+
+.header h1 {
+  font-family: var(--pixel-font);
+  font-weight: 700;
+  font-size: clamp(2rem, 8.5vw, 3.5rem);
+  line-height: 0.95;
+  letter-spacing: -0.01em;
+  max-width: 9em;
+}
+
+.subtitle {
+  margin-top: 1rem;
+  max-width: 34em;
+}
+
+/* ── Buttons ────────────────────────────────────────────── */
+
+.btn {
+  font-family: var(--pixel-font);
+  font-size: 1rem;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--ink);
+  background: var(--paper);
+  border: var(--px) solid var(--ink);
+  border-radius: 0;
+  padding: 0.6rem 0.8rem;
+  min-height: 2.75rem;
+  cursor: pointer;
+  box-shadow: 3px 3px 0 var(--ink);
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.btn:active:not(:disabled) {
+  transform: translate(3px, 3px);
+  box-shadow: none;
+}
+
+.btn:disabled {
+  color: var(--dim);
+  border-color: var(--dim);
+  box-shadow: none;
+  background: var(--page);
+  cursor: not-allowed;
+}
+
+:focus-visible {
+  outline: var(--px) dotted var(--ink);
+  outline-offset: 3px;
+}
+
+.primary-btn {
+  background: var(--link);
+  color: var(--paper);
+  font-size: 1.125rem;
+  padding-inline: 1.1rem;
+}
+
+.link-btn {
+  font: inherit;
+  color: var(--link);
+  background: none;
+  border: 0;
+  text-decoration: underline;
+  cursor: pointer;
+  text-align: left;
+}
+
+.link-btn:hover {
+  color: var(--live);
+}
+
+/* ── Input ──────────────────────────────────────────────── */
+
+.controls {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.input-row {
+  display: flex;
+  gap: 0.75rem;
+  align-items: stretch;
+}
+
+#text-input {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--text-font);
+  font-size: 1rem;
+  line-height: 1.5;
+  color: var(--ink);
+  background: var(--paper);
+  border: var(--px) solid var(--ink);
+  border-radius: 0;
+  padding: 0.7rem 0.8rem;
+  min-height: 4.5rem;
+  resize: vertical;
+  /* sunken field: shadow sits inside, top left */
+  box-shadow: inset 3px 3px 0 var(--page);
+}
+
+#text-input::placeholder {
+  color: var(--dim);
+  opacity: 1;
+}
+
+.mic-btn {
+  width: 4.5rem;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+
+.mic-btn.recording {
+  background: var(--live);
+  color: var(--paper);
+  animation: blink 1s steps(1, end) infinite;
+}
+
+@keyframes blink {
+  50% { background: var(--ink); }
+}
+
+.action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.5rem;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.lang-toggle {
+  display: flex;
+}
+
+.lang-btn {
+  box-shadow: none;
+  font-size: 0.875rem;
+  min-height: 2.25rem;
+  padding: 0.4rem 0.7rem;
+}
+
+.lang-btn + .lang-btn {
+  margin-left: calc(var(--px) * -1);
+}
+
+.lang-btn.active {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.lang-btn:active:not(:disabled) {
+  transform: none;
+}
+
+.example {
+  color: var(--dim);
+  font-size: 0.8125rem;
+}
+
+.status {
+  min-height: 1.4rem;
+  font-size: 0.8125rem;
+}
+
+.status.error { color: var(--live); }
+.status.success { color: var(--ok); }
+
+/* ── Stage ──────────────────────────────────────────────── */
+
+.stage {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.gif-container {
+  position: relative;
+  aspect-ratio: 4 / 3;
+  background: var(--checker);
+  border: var(--px) solid var(--ink);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+/* dithered drop shadow: a 50% checker of ink instead of a soft blur */
+.frame {
+  position: relative;
+  margin: 0 8px 8px 0;
+}
+
+.frame::before {
+  content: "";
+  position: absolute;
+  inset: 8px -8px -8px 8px;
+  background: repeating-conic-gradient(var(--ink) 0 25%, transparent 0 50%) 0 0 / 4px 4px;
+}
+
+.gif-container .placeholder {
+  font-family: var(--pixel-font);
+  font-size: 1.125rem;
+  background: var(--paper);
+  border: var(--px) solid var(--ink);
+  padding: 0.5rem 0.8rem;
+  margin: 1rem;
+  text-align: center;
+}
+
+.gif-container img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: var(--ink);
+  /* small GIFs are scaled up; keep their pixels instead of blurring them */
+  image-rendering: pixelated;
+}
+
+.current-word {
+  font-family: var(--pixel-font);
+  font-weight: 700;
+  font-size: clamp(1.75rem, 7vw, 2.75rem);
+  line-height: 1;
+  min-height: 1em;
+  overflow-wrap: anywhere;
+}
+
+/* one square per word of the sentence */
+.steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 12px;
+}
+
+.steps span {
+  width: 12px;
+  height: 12px;
+  border: var(--px) solid var(--ink);
+  background: var(--paper);
+}
+
+.steps span.done { background: var(--ink); }
+.steps span.now { background: var(--live); }
+
+.player-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.player-controls[hidden] {
+  display: none;
+}
+
+.progress {
+  font-family: var(--pixel-font);
+  font-size: 1rem;
+  font-variant-numeric: tabular-nums;
+  min-width: 4.5ch;
+}
+
+.speed-control {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.8125rem;
+  margin-left: auto;
+}
+
+.speed-control input[type="range"] {
+  width: 6.5rem;
+  accent-color: var(--ink);
+}
+
+#speed-label {
+  min-width: 3.2em;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── Conversation ───────────────────────────────────────── */
+
+.reply-banner {
+  background: var(--ink);
+  color: var(--paper);
+  padding: 0.5rem 0.8rem;
+}
+
+.reply-banner .link-btn {
+  color: var(--paper);
+}
+
+.send-btn {
+  align-self: flex-start;
+}
+
+.send-btn[hidden] {
+  display: none;
+}
+
+.talk {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.9rem;
+  border-top: var(--px) dotted var(--ink);
+  padding-top: 1.5rem;
+}
+
+.talk h2 {
+  font-family: var(--pixel-font);
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.talk p {
+  max-width: 36em;
+}
+
+.mine {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.mine[hidden] {
+  display: none;
+}
+
+.mine h3 {
+  font-family: var(--pixel-font);
+  font-size: 1.125rem;
+  font-weight: 500;
+}
+
+.mine ul {
+  list-style: square;
+  padding-left: 1.2rem;
+}
+
+.mine a {
+  color: var(--link);
+}
+
+/* ── Footer ─────────────────────────────────────────────── */
+
+.footer {
+  border-top: var(--px) dotted var(--ink);
+  padding-top: 1rem;
+  font-size: 0.8125rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.footer a {
+  color: var(--link);
+}
+
+.footer a:hover {
+  color: var(--live);
+}
+
+@media (max-width: 560px) {
+  .app { padding: 2rem 1rem 3rem; gap: 1.5rem; }
+  .mic-btn { width: 3.75rem; }
+  .speed-control { margin-left: 0; width: 100%; }
+  .speed-control input[type="range"] { flex: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mic-btn.recording { animation: none; }
+}

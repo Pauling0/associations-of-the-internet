@@ -1,0 +1,566 @@
+// ─────────────────────────────────────────────────────────────────────
+// Associations of the Internet — Speech-to-GIF
+// Frontend logic: Web Speech API + GIF lookup + slideshow
+// ─────────────────────────────────────────────────────────────────────
+
+// The page and the GIF lookup come from the same server (see server.js),
+// so the lookup address is relative to wherever the page is hosted.
+const GIF_ENDPOINT = "gif";
+
+// Words to skip when querying Giphy (low semantic value, would clutter slideshow).
+const STOP_WORDS = {
+  "de-DE": new Set([
+    "der", "die", "das", "den", "dem", "des", "ein", "eine", "einen", "einem", "einer", "eines",
+    "und", "oder", "aber", "doch", "denn", "sondern",
+    "ich", "du", "er", "sie", "es", "wir", "ihr", "mich", "dich", "uns", "euch",
+    "mein", "dein", "sein", "ihr", "unser", "euer",
+    "ist", "sind", "war", "waren", "bin", "bist", "seid", "sei",
+    "hat", "haben", "habe", "hatte", "hatten",
+    "wird", "werden", "wurde", "wurden",
+    "in", "im", "auf", "an", "zu", "zum", "zur", "von", "vom", "mit", "bei", "nach", "aus", "für", "über", "unter",
+    "nicht", "kein", "keine", "auch", "noch", "nur", "schon",
+    "wenn", "weil", "dass", "ob", "als", "wie",
+    "ja", "nein"
+  ]),
+  "en-US": new Set([
+    "the", "a", "an",
+    "and", "or", "but", "so",
+    "i", "you", "he", "she", "it", "we", "they", "me", "him", "her", "us", "them",
+    "my", "your", "his", "its", "our", "their",
+    "is", "am", "are", "was", "were", "be", "been", "being",
+    "has", "have", "had",
+    "do", "does", "did",
+    "will", "would", "shall", "should", "can", "could", "may", "might",
+    "in", "on", "at", "to", "of", "for", "with", "by", "from", "about", "as",
+    "not", "no", "yes",
+    "this", "that", "these", "those"
+  ])
+};
+
+const MAX_WORDS_PER_REQUEST = 25; // hard client-side cap
+
+// ─────────────────────────────────────────────────────────────────────
+// State
+// ─────────────────────────────────────────────────────────────────────
+
+const state = {
+  lang: "de-DE",
+  recognition: null,
+  isRecording: false,
+  gifs: [],          // [{ word, url }]
+  currentIndex: 0,
+  isPlaying: false,
+  speedMs: 1500,
+  sharedText: "",
+  canSend: false,    // the GIFs on stage are the visitor's own, not yet sent
+  replyTo: null,     // id of the foreign message being answered
+  slideshowTimer: null
+};
+
+// ─────────────────────────────────────────────────────────────────────
+// DOM refs
+// ─────────────────────────────────────────────────────────────────────
+
+const els = {
+  langButtons: document.querySelectorAll(".lang-btn"),
+  textInput: document.getElementById("text-input"),
+  micBtn: document.getElementById("mic-btn"),
+  goBtn: document.getElementById("go-btn"),
+  speed: document.getElementById("speed"),
+  speedLabel: document.getElementById("speed-label"),
+  status: document.getElementById("status"),
+  gifContainer: document.getElementById("gif-container"),
+  playerControls: document.getElementById("player-controls"),
+  prevBtn: document.getElementById("prev-btn"),
+  playBtn: document.getElementById("play-btn"),
+  nextBtn: document.getElementById("next-btn"),
+  progress: document.getElementById("progress"),
+  currentWord: document.getElementById("current-word"),
+  steps: document.getElementById("steps"),
+  shareBtn: document.getElementById("share-btn"),
+  exampleBtn: document.getElementById("example-btn"),
+  replyBanner: document.getElementById("reply-banner"),
+  replyCancel: document.getElementById("reply-cancel"),
+  sendBtn: document.getElementById("send-btn"),
+  fetchBtn: document.getElementById("fetch-btn"),
+  talkStatus: document.getElementById("talk-status"),
+  mine: document.getElementById("mine"),
+  mineList: document.getElementById("mine-list")
+};
+
+// ─────────────────────────────────────────────────────────────────────
+// Helpers
+// ─────────────────────────────────────────────────────────────────────
+
+function setStatus(msg, type = "") {
+  els.status.textContent = msg;
+  els.status.className = "status" + (type ? " " + type : "");
+}
+
+// GIPHY allows a fixed number of searches per hour for everyone together.
+function limitMessage(err) {
+  if (err.code === "hourly_limit" && err.retryAt) {
+    const at = new Date(err.retryAt).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
+    return `Für diese Stunde sind alle GIF-Suchen aufgebraucht. Ab ${at} Uhr geht es weiter. Wörter, die schon einmal gesucht wurden, funktionieren weiterhin.`;
+  }
+  return "Du hast heute sehr viele neue Wörter gesucht. Morgen geht es weiter.";
+}
+
+function tokenize(text, lang) {
+  const stops = STOP_WORDS[lang] || new Set();
+  return text
+    .toLowerCase()
+    .replace(/[.,!?;:"„"'()\[\]{}\-–—]/g, " ")
+    .split(/\s+/)
+    .map(w => w.trim())
+    .filter(w => w.length > 1 && !stops.has(w));
+}
+
+async function fetchGif(word, lang) {
+  const url = `${GIF_ENDPOINT}?word=${encodeURIComponent(word)}&lang=${encodeURIComponent(lang)}`;
+  const res = await fetch(url);
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    const err = new Error(`HTTP ${res.status}: ${body.error || res.statusText}`);
+    err.code = body.error;
+    err.retryAt = body.retryAt;
+    throw err;
+  }
+  return res.json(); // { url, id } or { url: null, id: null } if no result
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Speech recognition (Web Speech API)
+// ─────────────────────────────────────────────────────────────────────
+
+function setupSpeechRecognition() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) {
+    els.micBtn.disabled = true;
+    els.micBtn.title = "Spracheingabe wird in diesem Browser nicht unterstützt.";
+    setStatus("Hinweis: Dein Browser unterstützt keine Spracherkennung. Tipp den Text ein.");
+    return;
+  }
+
+  const recognition = new SR();
+  recognition.continuous = false;
+  recognition.interimResults = true;
+  recognition.maxAlternatives = 1;
+
+  recognition.onstart = () => {
+    state.isRecording = true;
+    els.micBtn.classList.add("recording");
+    setStatus("Höre zu… sprich jetzt.");
+  };
+
+  recognition.onresult = (event) => {
+    let transcript = "";
+    for (let i = 0; i < event.results.length; i++) {
+      transcript += event.results[i][0].transcript;
+    }
+    els.textInput.value = transcript;
+  };
+
+  recognition.onerror = (event) => {
+    setStatus(`Spracherkennung-Fehler: ${event.error}`, "error");
+    stopRecording();
+  };
+
+  recognition.onend = () => stopRecording();
+
+  state.recognition = recognition;
+}
+
+function startRecording() {
+  if (!state.recognition) return;
+  state.recognition.lang = state.lang;
+  try {
+    state.recognition.start();
+  } catch (err) {
+    setStatus(`Mikro konnte nicht gestartet werden: ${err.message}`, "error");
+  }
+}
+
+function stopRecording() {
+  state.isRecording = false;
+  els.micBtn.classList.remove("recording");
+  if (els.status.textContent === "Höre zu… sprich jetzt.") setStatus("");
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// GIF fetching
+// ─────────────────────────────────────────────────────────────────────
+
+async function processInput() {
+  const text = els.textInput.value.trim();
+  if (!text) {
+    setStatus("Bitte gib einen Text ein oder benutze das Mikrofon.", "error");
+    return;
+  }
+
+  const words = tokenize(text, state.lang);
+  if (words.length === 0) {
+    setStatus("Keine relevanten Wörter gefunden (nur Stopwörter?).", "error");
+    return;
+  }
+
+  const limited = words.slice(0, MAX_WORDS_PER_REQUEST);
+  if (words.length > MAX_WORDS_PER_REQUEST) {
+    setStatus(`Hinweis: nur die ersten ${MAX_WORDS_PER_REQUEST} Wörter werden umgewandelt.`);
+  }
+
+  els.goBtn.disabled = true;
+  setStatus(`Suche GIFs für ${limited.length} Wörter…`);
+
+  // Fetch in parallel — Worker handles cache + rate limit
+  const results = await Promise.allSettled(limited.map(w => fetchGif(w, state.lang)));
+
+  const gifs = [];
+  let failed = 0;
+  let limitError = null;
+  results.forEach((r, i) => {
+    if (r.status === "fulfilled" && r.value && r.value.url) {
+      gifs.push({ word: limited[i], url: r.value.url });
+    } else {
+      failed++;
+      if (r.status === "rejected") {
+        if (r.reason?.code === "hourly_limit" || r.reason?.code === "daily_limit") limitError = r.reason;
+        console.warn(`Fehler für "${limited[i]}":`, r.reason?.message);
+      }
+    }
+  });
+
+  els.goBtn.disabled = false;
+
+  // The search budget is used up: say when it is back instead of showing half a sentence.
+  if (limitError) {
+    setStatus(limitMessage(limitError), "error");
+    return;
+  }
+
+  if (gifs.length === 0) {
+    setStatus("Zu diesen Wörtern gibt es keine GIFs. Versuch es mit einem anderen Satz.", "error");
+    return;
+  }
+
+  state.gifs = gifs;
+  state.sharedText = text;
+  state.canSend = true;
+  updateSendButton();
+  state.currentIndex = 0;
+  setStatus(
+    `${gifs.length} GIF${gifs.length === 1 ? "" : "s"} geladen` +
+    (failed ? ` (${failed} ohne Treffer)` : ""),
+    "success"
+  );
+  startSlideshow();
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Slideshow player
+// ─────────────────────────────────────────────────────────────────────
+
+function renderCurrentGif() {
+  const gif = state.gifs[state.currentIndex];
+  if (!gif) return;
+
+  els.gifContainer.innerHTML = "";
+  const img = document.createElement("img");
+  img.src = gif.url;
+  img.alt = gif.word || "GIF aus einer fremden Nachricht";
+  els.gifContainer.appendChild(img);
+
+  els.progress.textContent = `${state.currentIndex + 1} / ${state.gifs.length}`;
+  els.currentWord.textContent = gif.word || "";
+
+  // One square per word: black = shown, pink = on screen now.
+  if (els.steps.children.length !== state.gifs.length) {
+    els.steps.replaceChildren(...state.gifs.map(() => document.createElement("span")));
+  }
+  [...els.steps.children].forEach((sq, i) => {
+    sq.className = i < state.currentIndex ? "done" : i === state.currentIndex ? "now" : "";
+  });
+}
+
+function startSlideshow() {
+  els.playerControls.hidden = false;
+  state.isPlaying = true;
+  els.playBtn.textContent = "Pause";
+  renderCurrentGif();
+  scheduleNextFrame();
+}
+
+function scheduleNextFrame() {
+  clearTimeout(state.slideshowTimer);
+  if (!state.isPlaying) return;
+
+  state.slideshowTimer = setTimeout(() => {
+    if (state.currentIndex < state.gifs.length - 1) {
+      state.currentIndex++;
+      renderCurrentGif();
+      scheduleNextFrame();
+    } else {
+      state.isPlaying = false;
+      els.playBtn.textContent = "Nochmal";
+    }
+  }, state.speedMs);
+}
+
+function togglePlay() {
+  if (state.gifs.length === 0) return;
+
+  // If we've finished, restart from beginning
+  if (!state.isPlaying && state.currentIndex >= state.gifs.length - 1) {
+    state.currentIndex = 0;
+    state.isPlaying = true;
+    els.playBtn.textContent = "Pause";
+    renderCurrentGif();
+    scheduleNextFrame();
+    return;
+  }
+
+  state.isPlaying = !state.isPlaying;
+  els.playBtn.textContent = state.isPlaying ? "Pause" : "Weiter";
+  if (state.isPlaying) scheduleNextFrame();
+  else clearTimeout(state.slideshowTimer);
+}
+
+function step(delta) {
+  if (state.gifs.length === 0) return;
+  state.isPlaying = false;
+  els.playBtn.textContent = "Weiter";
+  clearTimeout(state.slideshowTimer);
+
+  state.currentIndex = Math.max(0, Math.min(state.gifs.length - 1, state.currentIndex + delta));
+  renderCurrentGif();
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Event wiring
+// ─────────────────────────────────────────────────────────────────────
+
+function setLang(lang) {
+  state.lang = lang;
+  els.langButtons.forEach(b => {
+    const on = b.dataset.lang === lang;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", on);
+  });
+}
+
+els.langButtons.forEach(btn => btn.addEventListener("click", () => setLang(btn.dataset.lang)));
+
+els.exampleBtn.addEventListener("click", () => {
+  setLang(els.exampleBtn.dataset.lang);
+  els.textInput.value = els.exampleBtn.dataset.text;
+  processInput();
+});
+
+// Share: the sentence travels in the URL, the GIFs are looked up again on arrival.
+function shareUrl() {
+  const u = new URL(location.href);
+  u.search = "";
+  u.hash = "";
+  u.searchParams.set("text", state.sharedText || els.textInput.value.trim());
+  u.searchParams.set("lang", state.lang === "en-US" ? "en" : "de");
+  return u.toString();
+}
+
+els.shareBtn.addEventListener("click", async () => {
+  const url = shareUrl();
+  try {
+    await navigator.clipboard.writeText(url);
+    setStatus("Link kopiert.", "success");
+  } catch {
+    setStatus(url);
+  }
+});
+
+els.micBtn.addEventListener("click", () => {
+  if (state.isRecording) {
+    state.recognition?.stop();
+  } else {
+    startRecording();
+  }
+});
+
+els.goBtn.addEventListener("click", processInput);
+
+els.textInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+    e.preventDefault();
+    processInput();
+  }
+});
+
+els.speed.addEventListener("input", () => {
+  state.speedMs = parseInt(els.speed.value, 10);
+  els.speedLabel.textContent = (state.speedMs / 1000).toFixed(2).replace(/\.?0+$/, "") + " s";
+});
+
+els.prevBtn.addEventListener("click", () => step(-1));
+els.nextBtn.addEventListener("click", () => step(1));
+els.playBtn.addEventListener("click", togglePlay);
+
+// ─────────────────────────────────────────────────────────────────────
+// Init
+// ─────────────────────────────────────────────────────────────────────
+
+setupSpeechRecognition();
+els.speedLabel.textContent = (state.speedMs / 1000).toFixed(1) + " s";
+
+// ─────────────────────────────────────────────────────────────────────
+// Conversation: queue, reply, own messages
+// ─────────────────────────────────────────────────────────────────────
+
+function setTalkStatus(msg, type = "") {
+  els.talkStatus.textContent = msg;
+  els.talkStatus.className = "status" + (type ? " " + type : "");
+}
+
+// Own messages live in this browser only: [{ id, key, at }]
+function ownMessages() {
+  try {
+    return JSON.parse(localStorage.getItem("aoti-messages")) || [];
+  } catch {
+    return [];
+  }
+}
+
+function messageUrl(m) {
+  const u = new URL(location.href);
+  u.search = "";
+  u.hash = "";
+  u.searchParams.set("m", m.id);
+  u.searchParams.set("k", m.key);
+  return u.toString();
+}
+
+function renderOwnMessages() {
+  const list = ownMessages();
+  els.mine.hidden = list.length === 0;
+  els.mineList.replaceChildren(...list.slice().reverse().map(m => {
+    const li = document.createElement("li");
+    const a = document.createElement("a");
+    a.href = messageUrl(m);
+    a.textContent = "Nachricht vom " + new Date(m.at).toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" });
+    li.appendChild(a);
+    return li;
+  }));
+}
+
+function updateSendButton() {
+  els.sendBtn.hidden = !state.canSend;
+  els.sendBtn.textContent = state.replyTo ? "Antwort abschicken" : "In die Warteschlange schicken";
+  els.replyBanner.hidden = !state.replyTo;
+  els.shareBtn.hidden = !state.sharedText;
+}
+
+// Show somebody else's message: pictures only, no words.
+function showForeign(message) {
+  state.gifs = message.gifs.map(url => ({ word: "", url }));
+  state.currentIndex = 0;
+  state.canSend = false;
+  state.replyTo = message.id;
+  state.sharedText = "";
+  els.textInput.value = "";
+  updateSendButton();
+  startSlideshow();
+  els.gifContainer.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+
+async function fetchForeign() {
+  els.fetchBtn.disabled = true;
+  try {
+    const not = ownMessages().map(m => m.id).join(",");
+    const res = await fetch(`messages/next?not=${not}`);
+    const { message } = await res.json();
+    if (!message) {
+      setTalkStatus("Gerade wartet keine Nachricht. Schick selbst einen Satz in die Warteschlange.");
+    } else {
+      setTalkStatus("");
+      showForeign(message);
+      setStatus("Das hat jemand gesagt. Antworte mit einem eigenen Satz.");
+    }
+  } catch {
+    setTalkStatus("Die Warteschlange ist gerade nicht erreichbar. Versuch es gleich noch einmal.", "error");
+  }
+  els.fetchBtn.disabled = false;
+}
+
+async function sendMessage() {
+  if (!state.canSend) return;
+  els.sendBtn.disabled = true;
+  try {
+    const res = await fetch("messages", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text: state.sharedText, lang: state.lang, gifs: state.gifs, replyTo: state.replyTo })
+    });
+    const body = await res.json().catch(() => ({}));
+    if (res.status === 201) {
+      const list = ownMessages();
+      list.push({ id: body.id, key: body.key, at: new Date().toISOString() });
+      localStorage.setItem("aoti-messages", JSON.stringify(list.slice(-50)));
+      setStatus(state.replyTo
+        ? "Antwort abgeschickt. Unter „Deine Nachrichten“ siehst du, ob das Gespräch weitergeht."
+        : "In der Warteschlange. Unter „Deine Nachrichten“ siehst du, ob jemand geantwortet hat.", "success");
+      state.canSend = false;
+      state.replyTo = null;
+      updateSendButton();
+      renderOwnMessages();
+    } else if (body.error === "already_answered") {
+      setStatus("Auf diese Nachricht hat inzwischen jemand anderes geantwortet. Hol dir eine neue.", "error");
+    } else if (body.error === "daily_limit") {
+      setStatus("Du hast heute schon sehr viele Nachrichten geschickt. Morgen geht es weiter.", "error");
+    } else if (body.error === "queue_full") {
+      setStatus("Die Warteschlange ist voll. Antworte erst auf eine fremde Nachricht.", "error");
+    } else {
+      setStatus("Die Nachricht konnte nicht gespeichert werden. Versuch es noch einmal.", "error");
+    }
+  } catch {
+    setStatus("Die Nachricht konnte nicht gespeichert werden. Versuch es noch einmal.", "error");
+  }
+  els.sendBtn.disabled = false;
+}
+
+// Opened through a private link: show the reply if there is one, otherwise the own message.
+async function openOwnMessage(id, key) {
+  try {
+    const res = await fetch(`messages/${encodeURIComponent(id)}?k=${encodeURIComponent(key)}`);
+    if (!res.ok) throw new Error();
+    const m = await res.json();
+    if (m.reply) {
+      showForeign(m.reply);
+      setStatus(`Auf deinen Satz „${m.text}“ kam diese Antwort. Du kannst zurückantworten.`, "success");
+    } else {
+      setLang(m.lang);
+      state.gifs = m.gifs;
+      state.currentIndex = 0;
+      state.sharedText = m.text;
+      els.textInput.value = m.text;
+      startSlideshow();
+      setStatus("Auf diesen Satz hat noch niemand geantwortet. Schau später wieder vorbei.");
+    }
+  } catch {
+    setStatus("Diese Nachricht gibt es nicht mehr.", "error");
+  }
+}
+
+els.fetchBtn.addEventListener("click", fetchForeign);
+els.sendBtn.addEventListener("click", sendMessage);
+els.replyCancel.addEventListener("click", () => {
+  state.replyTo = null;
+  updateSendButton();
+});
+renderOwnMessages();
+
+// Opened from a link: ?m=…&k=… (own message) or ?text=…&lang=de|en (shared sentence)
+const params = new URLSearchParams(location.search);
+if (params.get("m") && params.get("k")) {
+  openOwnMessage(params.get("m"), params.get("k"));
+} else if (params.get("text")) {
+  setLang(params.get("lang") === "en" ? "en-US" : "de-DE");
+  els.textInput.value = params.get("text").slice(0, 200);
+  processInput();
+}

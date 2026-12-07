@@ -1,0 +1,16 @@
+# Secrets (never commit these)
+.env
+data/
+
+# Not part of the public repository
+archive/
+video/
+CLAUDE.md
+docs/
+
+# OS / editor noise
+.DS_Store
+.idea/
+.vscode/
+*.log
+node_modules/
