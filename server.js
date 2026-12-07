@@ -74,6 +74,18 @@ function save(file, value) {
 
 const cache = new Map(load(CACHE_FILE, []));   // "lang:word" → { value, expires }
 const messages = load(MESSAGES_FILE, []);      // see handlePostMessage
+const byId = new Map(messages.map(m => [m.id, m]));   // kept in step with `messages`
+let threadList = null;                         // cached answer of GET /threads, reset on every change
+
+function removeMessages(ids) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (ids.has(messages[i].id)) {
+      byId.delete(messages[i].id);
+      messages.splice(i, 1);
+    }
+  }
+  threadList = null;
+}
 let counters = { day: "", perIp: new Map(), posts: new Map(), postsTotal: 0 };
 let giphyCalls = [];                           // times of the searches in the last hour
 let blockedUntil = 0;                          // set when GIPHY itself answers 429
@@ -121,7 +133,7 @@ async function handleGif(req, res, url) {
   const wait = nextSearchAt();
   if (wait) return hourlyLimitReached(res, wait);
   const c = countersForToday();
-  const ip = clientIp(req);
+  const ip = visitorKey(req);
   const used = c.perIp.get(ip) || 0;
   if (used >= PER_IP_LIMIT) return sendJson(res, 429, { error: "daily_limit" });
   c.perIp.set(ip, used + 1);
@@ -168,6 +180,12 @@ function clientIp(req) {
     if (last) return last;
   }
   return req.socket.remoteAddress || "unknown";
+}
+
+// Limits count per visitor. An IPv6 visitor controls a whole /64, so that is the unit.
+function visitorKey(req) {
+  const ip = clientIp(req);
+  return ip.includes(":") && !ip.startsWith("::ffff:") ? ip.split(":").slice(0, 4).join(":") : ip;
 }
 
 // ── Conversation ────────────────────────────────────────────────────
@@ -219,25 +237,26 @@ async function handlePostMessage(req, res) {
   if (!text || !valid) return sendJson(res, 400, { error: "Invalid message" });
 
   const c = countersForToday();
-  const ip = clientIp(req);
+  const ip = visitorKey(req);
   const sent = c.posts.get(ip) || 0;
   if (sent >= MESSAGES_PER_IP_PER_DAY) return sendJson(res, 429, { error: "daily_limit" });
 
-  // A flood must neither lock the store for good nor push out everything in a day.
-  if (c.postsTotal >= MESSAGES_PER_DAY) return sendJson(res, 429, { error: "daily_limit" });
+  // A flood of new sentences must not push out everything in a day. Replies are
+  // exempt, so running conversations can always continue.
+  if (!body.replyTo && c.postsTotal >= MESSAGES_PER_DAY) return sendJson(res, 429, { error: "daily_limit" });
   makeRoom();
 
   let parent = null;
   if (body.replyTo) {
-    parent = messages.find(m => m.id === body.replyTo);
+    parent = byId.get(body.replyTo);
     if (!parent) return sendJson(res, 404, { error: "Message not found" });
     if (parent.replyId) return sendJson(res, 409, { error: "already_answered" });
   } else {
     // Too many sentences waiting: the one that has waited longest without any answer gives way.
     while (messages.filter(m => !m.replyId).length >= MAX_OPEN_MESSAGES) {
-      const i = messages.findIndex(m => !m.replyId && !m.replyTo);
-      if (i === -1) break;
-      messages.splice(i, 1);
+      const waiting = messages.find(m => !m.replyId && !m.replyTo);
+      if (!waiting) break;
+      removeMessages(new Set([waiting.id]));
     }
   }
 
@@ -253,8 +272,10 @@ async function handlePostMessage(req, res) {
   };
   if (parent) parent.replyId = message.id;
   messages.push(message);
+  byId.set(message.id, message);
+  threadList = null;
   c.posts.set(ip, sent + 1);
-  c.postsTotal += 1;
+  if (!parent) c.postsTotal += 1;
   save(MESSAGES_FILE, messages);
   sendJson(res, 201, { id: message.id, key: message.key });
 }
@@ -270,7 +291,6 @@ function handleNextMessage(res, url) {
 
 // All messages of the conversation a message belongs to, first to last.
 function threadOf(message) {
-  const byId = new Map(messages.map(m => [m.id, m]));
   let first = message;
   while (first.replyTo && byId.has(first.replyTo)) first = byId.get(first.replyTo);
   const chain = [];
@@ -282,27 +302,26 @@ function threadOf(message) {
 function makeRoom() {
   while (messages.length >= MAX_MESSAGES) {
     const chains = messages.filter(m => !m.replyTo).map(threadOf);
-    if (chains.length === 0) return messages.splice(0, 1);
+    if (chains.length === 0) return removeMessages(new Set([messages[0].id]));
     chains.sort((a, b) => a[a.length - 1].at.localeCompare(b[b.length - 1].at));
-    const gone = new Set(chains[0].map(m => m.id));
-    for (let i = messages.length - 1; i >= 0; i--) if (gone.has(messages[i].id)) messages.splice(i, 1);
+    removeMessages(new Set(chains[0].map(m => m.id)));
   }
 }
 
 // Conversations with at least one answer, most recently continued first.
 function handleListThreads(res) {
-  const threads = messages
+  threadList = threadList || messages
     .filter(m => !m.replyTo && m.replyId)
     .map(m => threadOf(m))
     .map(chain => ({ id: chain[0].id, count: chain.length, at: chain[chain.length - 1].at }))
     .sort((a, b) => b.at.localeCompare(a.at))
     .slice(0, 30);
-  sendJson(res, 200, { threads });
+  sendJson(res, 200, { threads: threadList });
 }
 
 // A whole conversation as pictures: anyone may watch, nobody gets the words.
 function handleGetThread(res, id) {
-  const m = messages.find(x => x.id === id);
+  const m = byId.get(id);
   if (!m) return sendJson(res, 404, { error: "Conversation not found" });
   const chain = threadOf(m);
   sendJson(res, 200, { id: chain[0].id, messages: chain.map(x => ({ at: x.at, gifs: x.gifs.map(g => g.url) })) });
@@ -310,11 +329,11 @@ function handleGetThread(res, id) {
 
 // The author's view of one message: their own words, and the reply as pictures.
 function handleGetMessage(res, url, id) {
-  const m = messages.find(x => x.id === id);
+  const m = byId.get(id);
   const k = url.searchParams.get("k") || "";
   const ok = m && /^[0-9a-f]{24}$/.test(k) && crypto.timingSafeEqual(Buffer.from(k), Buffer.from(m.key));
   if (!ok) return sendJson(res, 404, { error: "Message not found" });
-  const reply = m.replyId ? messages.find(x => x.id === m.replyId) : null;
+  const reply = m.replyId ? byId.get(m.replyId) : null;
   sendJson(res, 200, {
     id: m.id, at: m.at, lang: m.lang, text: m.text, gifs: m.gifs,
     thread: { id: threadOf(m)[0].id, count: threadOf(m).length },
