@@ -344,6 +344,19 @@ body {
   min-width: 4.5ch;
 }
 
+.words-option {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.8125rem;
+}
+
+.words-option input {
+  width: 1.1rem;
+  height: 1.1rem;
+  accent-color: var(--ink);
+}
+
 .speed-control {
   display: flex;
   align-items: center;

@@ -64,6 +64,7 @@ const state = {
   voice: null,       // { blob, text }: the last spoken sentence, kept in this browser only
   videoFile: null,   // the last exported video
   hasComputerVoice: false,
+  showWords: localStorage.getItem("aoti-words") !== "off",
   slideshowTimer: null
 };
 
@@ -356,7 +357,8 @@ function renderCurrentGif() {
   els.gifContainer.appendChild(img);
 
   els.progress.textContent = `${state.currentIndex + 1} / ${state.gifs.length}`;
-  els.currentWord.textContent = gif.word || gif.label || "";
+  // The label ("Satz 2 von 5") always shows; the word only if the visitor wants it.
+  els.currentWord.textContent = (state.showWords && gif.word) || gif.label || "";
 
   // One square per word: black = shown, pink = on screen now.
   if (els.steps.children.length !== state.gifs.length) {
@@ -848,7 +850,7 @@ async function exportVideo() {
       const end = performance.now() + durations[i];
       await new Promise(resolve => {
         const tick = () => {
-          drawFrame(ctx, clip, gifs[i].word);
+          drawFrame(ctx, clip, state.showWords ? gifs[i].word : "");
           if (performance.now() < end) requestAnimationFrame(tick);
           else resolve();
         };
@@ -856,7 +858,7 @@ async function exportVideo() {
       });
       if (i === gifs.length - 1) {
         while (performance.now() < soundEnds) {
-          drawFrame(ctx, clip, gifs[i].word);
+          drawFrame(ctx, clip, state.showWords ? gifs[i].word : "");
           await new Promise(requestAnimationFrame);
         }
       }
@@ -888,6 +890,13 @@ async function exportVideo() {
   updateSendButton();
 }
 
+const wordsCheck = document.getElementById("words-check");
+wordsCheck.checked = state.showWords;
+wordsCheck.addEventListener("change", () => {
+  state.showWords = wordsCheck.checked;
+  localStorage.setItem("aoti-words", state.showWords ? "on" : "off");
+  if (state.gifs.length) renderCurrentGif();
+});
 els.exportBtn.addEventListener("click", exportVideo);
 settings.then(c => {
   state.hasComputerVoice = Boolean(c.voice);
