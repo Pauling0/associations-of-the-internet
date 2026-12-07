@@ -58,6 +58,7 @@ const state = {
   threadOffer: null, // conversation the visitor could watch from here
   voice: null,       // { blob, text }: the last spoken sentence, kept in this browser only
   videoFile: null,   // the last exported video
+  hasComputerVoice: false,
   slideshowTimer: null
 };
 
@@ -96,7 +97,7 @@ const els = {
   shareRow: document.getElementById("share-row"),
   exportBtn: document.getElementById("export-btn"),
   voiceOption: document.getElementById("voice-option"),
-  voiceCheck: document.getElementById("voice-check"),
+  audioSelect: document.getElementById("audio-select"),
   nativeShareBtn: document.getElementById("native-share-btn")
 };
 
@@ -510,7 +511,17 @@ function updateSendButton() {
   const mode = document.body.dataset.mode;
   els.shareBtn.hidden = !(state.threadId || (state.sharedText && mode === "satz"));
   els.shareRow.hidden = state.gifs.length === 0 || Boolean(state.replyTo && !state.canSend);
-  els.voiceOption.hidden = !(state.voice && state.voice.text === state.sharedText);
+  // Sound for the export. Only for the visitor's own sentence: a voice would give
+  // away the wording of somebody else's message.
+  const sounds = [["none", "ohne Ton"]];
+  if (state.sharedText && state.hasComputerVoice) sounds.push(["computer", "Computerstimme"]);
+  if (state.voice && state.voice.text === state.sharedText) sounds.push(["own", "meine Stimme"]);
+  const wanted = els.audioSelect.value;
+  els.audioSelect.replaceChildren(...sounds.map(([value, label]) => new Option(label, value)));
+  // Until the visitor picks one, offer the richest sound available.
+  els.audioSelect.value = state.soundChosen && sounds.some(s => s[0] === wanted)
+    ? wanted : sounds[sounds.length - 1][0];
+  els.voiceOption.hidden = sounds.length === 1;
   els.nativeShareBtn.hidden = !(state.videoFile && navigator.canShare && navigator.canShare({ files: [state.videoFile] }));
   els.threadBtn.hidden = !(state.threadOffer && mode === "gespraech");
 }
@@ -717,7 +728,7 @@ async function exportVideo() {
   }
   const mime = ["video/mp4;codecs=avc1.42E01E,mp4a.40.2", "video/mp4", "video/webm;codecs=vp9,opus", "video/webm"]
     .find(m => MediaRecorder.isTypeSupported(m));
-  const useVoice = !els.voiceOption.hidden && els.voiceCheck.checked;
+  const sound = els.voiceOption.hidden ? "none" : els.audioSelect.value;
   els.exportBtn.disabled = true;
   clearTimeout(state.slideshowTimer);
   state.isPlaying = false;
@@ -738,9 +749,27 @@ async function exportVideo() {
     // the length, shared out by word length (the browser gives no word timings).
     let durations = gifs.map(() => state.speedMs);
     let voiceSource = null;
-    if (useVoice) {
+    if (sound !== "none") {
+      let data;
+      if (sound === "own") {
+        data = await state.voice.blob.arrayBuffer();
+      } else {
+        setStatus("Die Computerstimme spricht den Satz ein…");
+        const res = await fetch("speak", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ text: state.sharedText, lang: state.lang })
+        });
+        if (!res.ok) {
+          const body = await res.json().catch(() => ({}));
+          const err = new Error("voice");
+          err.code = body.error;
+          throw err;
+        }
+        data = await res.arrayBuffer();
+      }
       audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      const buffer = await audioCtx.decodeAudioData(await state.voice.blob.arrayBuffer());
+      const buffer = await audioCtx.decodeAudioData(data);
       const weights = gifs.map(g => (g.word || "").length + 2);
       const total = weights.reduce((a, b) => a + b, 0);
       durations = weights.map(w => Math.max(350, buffer.duration * 1000 * w / total));
@@ -755,8 +784,14 @@ async function exportVideo() {
     const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
     recorder.ondataavailable = e => e.data.size && chunks.push(e.data);
     const finished = new Promise(resolve => (recorder.onstop = resolve));
+    let soundEnds = 0;
+    if (voiceSource) await audioCtx.resume();
     recorder.start();
-    if (voiceSource) voiceSource.start();
+    if (voiceSource) {
+      voiceSource.start();
+      // The sound reaches the recording a little late; keep recording until it is through.
+      soundEnds = performance.now() + voiceSource.buffer.duration * 1000 + 700;
+    }
 
     for (let i = 0; i < gifs.length; i++) {
       setStatus(`Video wird aufgenommen: Bild ${i + 1} von ${gifs.length}. Lass diesen Tab solange offen.`);
@@ -772,6 +807,12 @@ async function exportVideo() {
         };
         tick();
       });
+      if (i === gifs.length - 1) {
+        while (performance.now() < soundEnds) {
+          drawFrame(ctx, clip, gifs[i].word);
+          await new Promise(requestAnimationFrame);
+        }
+      }
       clip.pause();
     }
     recorder.stop();
@@ -786,15 +827,26 @@ async function exportVideo() {
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 60000);
     setStatus("Video gespeichert. Die GIFs stammen von GIPHY.", "success");
-  } catch {
-    setStatus("Das Video konnte nicht erstellt werden. „Link kopieren“ funktioniert weiterhin.", "error");
+  } catch (err) {
+    setStatus(err.code === "busy"
+      ? "Die Computerstimme ist gerade beschäftigt. Versuch es in einer Minute noch einmal oder wähle „ohne Ton“."
+      : err.code === "daily_limit"
+        ? "Du hast die Computerstimme heute schon sehr oft benutzt. Morgen geht es weiter, „ohne Ton“ geht sofort."
+        : err.message === "voice"
+          ? "Die Computerstimme ist gerade nicht erreichbar. Wähle „ohne Ton“ oder versuch es später."
+          : "Das Video konnte nicht erstellt werden. „Link kopieren“ funktioniert weiterhin.", "error");
   }
   if (audioCtx) audioCtx.close();
   els.exportBtn.disabled = false;
   updateSendButton();
 }
 
+els.audioSelect.addEventListener("change", () => { state.soundChosen = true; });
 els.exportBtn.addEventListener("click", exportVideo);
+fetch("config").then(r => r.json()).then(c => {
+  state.hasComputerVoice = Boolean(c.voice);
+  updateSendButton();
+}).catch(() => {});
 els.nativeShareBtn.addEventListener("click", async () => {
   try {
     await navigator.share({ files: [state.videoFile], title: "Associations of the Internet" });

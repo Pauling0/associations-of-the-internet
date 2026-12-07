@@ -13,6 +13,10 @@ The installation was a conversation between two people who only saw each other's
 
 Messages and the search cache are stored as JSON files in `DATA_DIR` (default `./data`).
 
+## Export
+
+"Als Video speichern" records the sequence in the browser (the clips are played onto a canvas and the canvas is recorded). Sound is optional: the visitor's own voice, recorded locally while speaking and never uploaded, or a computer voice made on the server by [Piper](https://github.com/OHF-Voice/piper1-gpl) (`POST /speak`). Piper runs as a separate program; without it the page simply offers no computer voice.
+
 ## Run locally
 
 Requires Node 20 or newer and a GIPHY API key (developers.giphy.com).
@@ -31,4 +35,4 @@ The `Dockerfile` builds a container that listens on port 8080. Set `GIPHY_API_KE
 
 "Link kopieren" puts the sentence into the URL (`?text=…&lang=de`). The GIFs are looked up again when the link is opened, so the same sentence can show different images later.
 
-GIFs are provided by GIPHY. The typeface Pixelify Sans is licensed under the SIL Open Font License (`frontend/fonts/OFL.txt`). Code: MIT, see `LICENSE`.
+GIFs are provided by GIPHY. The typeface Pixelify Sans is licensed under the SIL Open Font License (`frontend/fonts/OFL.txt`). Code: MIT, see `LICENSE`. The container installs Piper (GPL-3.0) and the voices de_DE-thorsten-medium (CC0) and en_US-joe-medium (CC0).

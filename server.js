@@ -12,17 +12,24 @@
 //      through a private link (GET /messages/:id?k=…). A whole conversation
 //      can be watched as one sequence of GIFs (GET /threads, /threads/:id).
 //
+//   4. POST /speak { text, lang } → the sentence spoken by a computer voice (WAV),
+//      made on this machine by Piper. Only available when Piper is configured.
+//
 // Configuration (environment variables):
 //   GIPHY_API_KEY       required
 //   PORT                default 8080
 //   DATA_DIR            where cache and messages are kept, default ./data
 //   HOURLY_LIMIT        GIPHY searches per rolling hour, default 95
 //   PER_IP_DAILY_LIMIT  uncached lookups per visitor per day, default 60
+//   PIPER_PYTHON        Python that has the piper module; without it there is no computer voice
+//   PIPER_VOICES        folder with the voice files (.onnx and .onnx.json)
+//   PIPER_VOICE_DE/_EN  voice names, default de_DE-thorsten-medium / en_US-joe-medium
 //   TRUST_PROXY         set to 1 when a reverse proxy sits in front (visitor address)
 //   CACHE_TTL_SECONDS   default 2592000 (30 days)
 //
 // Local:  node --env-file=.env server.js
 
+const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
 const http = require("node:http");
 const net = require("node:net");
@@ -40,6 +47,15 @@ const MAX_MESSAGES = 5000;
 const MESSAGES_PER_DAY = 300;      // new conversations per day, all visitors together
 const REPLIES_PER_DAY = 1500;      // replies per day, all visitors together
 const MESSAGES_PER_IP_PER_DAY = 20;
+const SPEAK_PER_IP_PER_DAY = 40;
+const SPEAK_WAITING_MAX = 4;       // sentences allowed to wait for the voice at once
+
+const PIPER_PYTHON = process.env.PIPER_PYTHON || "";
+const PIPER_VOICES = process.env.PIPER_VOICES || "";
+const VOICES = {
+  de: process.env.PIPER_VOICE_DE || "de_DE-thorsten-medium",
+  en: process.env.PIPER_VOICE_EN || "en_US-joe-medium"
+};
 const CACHE_TTL_MS = (parseInt(process.env.CACHE_TTL_SECONDS, 10) || 60 * 60 * 24 * 30) * 1000;
 const MAX_CACHE_ENTRIES = 20000;
 
@@ -88,7 +104,7 @@ function removeMessages(ids) {
   }
   threadList = null;
 }
-let counters = { day: "", perIp: new Map(), posts: new Map(), postsTotal: 0, repliesTotal: 0 };
+let counters = { day: "", perIp: new Map(), posts: new Map(), speak: new Map(), postsTotal: 0, repliesTotal: 0 };
 let giphyCalls = [];                           // times of the searches in the last hour
 let blockedUntil = 0;                          // set when GIPHY itself answers 429
 
@@ -110,7 +126,7 @@ function today() {
 }
 
 function countersForToday() {
-  if (counters.day !== today()) counters = { day: today(), perIp: new Map(), posts: new Map(), postsTotal: 0, repliesTotal: 0 };
+  if (counters.day !== today()) counters = { day: today(), perIp: new Map(), posts: new Map(), speak: new Map(), postsTotal: 0, repliesTotal: 0 };
   return counters;
 }
 
@@ -208,6 +224,66 @@ function visitorKey(req) {
     ? [...left, ...Array(8 - left.length - right.length).fill("0"), ...right]
     : left;
   return groups.slice(0, 4).map(g => parseInt(g, 16).toString(16)).join(":") + "::/64";
+}
+
+// ── Computer voice ──────────────────────────────────────────────────
+const voiceFile = lang => path.join(PIPER_VOICES, VOICES[lang.startsWith("en") ? "en" : "de"] + ".onnx");
+const ttsReady = Boolean(PIPER_PYTHON && PIPER_VOICES &&
+  fs.existsSync(voiceFile("de-DE")) && fs.existsSync(voiceFile("en-US")));
+let speakQueue = Promise.resolve();   // one sentence at a time, the rest wait
+let speakWaiting = 0;
+
+function synthesize(text, lang) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(PIPER_PYTHON, ["-m", "piper", "-m", voiceFile(lang), "-f", "-"],
+      { stdio: ["pipe", "pipe", "ignore"] });
+    const chunks = [];
+    const timer = setTimeout(() => child.kill("SIGKILL"), 30000);
+    child.stdout.on("data", c => chunks.push(c));
+    child.on("error", err => { clearTimeout(timer); reject(err); });
+    child.on("close", code => {
+      clearTimeout(timer);
+      const wav = Buffer.concat(chunks);
+      code === 0 && wav.length > 44 ? resolve(wav) : reject(new Error("piper failed"));
+    });
+    child.stdin.on("error", () => {});
+    child.stdin.end(text + "\n");
+  });
+}
+
+async function handleSpeak(req, res) {
+  if (!ttsReady) return sendJson(res, 503, { error: "no_voice" });
+  let body;
+  try {
+    body = JSON.parse(await readBody(req, 2000));
+  } catch {
+    return sendJson(res, 400, { error: "Invalid request" });
+  }
+  // One line of plain text: no control characters, nothing the voice would read as markup.
+  const text = typeof body.text === "string"
+    ? body.text.replace(/[\u0000-\u001f\u007f<>]/g, " ").replace(/\s+/g, " ").trim().slice(0, 200) : "";
+  const lang = /^[a-z]{2}-[A-Z]{2}$/.test(body.lang) ? body.lang : "de-DE";
+  if (!text) return sendJson(res, 400, { error: "Invalid text" });
+
+  const c = countersForToday();
+  const who = visitorKey(req);
+  const used = c.speak.get(who) || 0;
+  if (used >= SPEAK_PER_IP_PER_DAY) return sendJson(res, 429, { error: "daily_limit" });
+  if (speakWaiting >= SPEAK_WAITING_MAX) return sendJson(res, 429, { error: "busy" });
+  c.speak.set(who, used + 1);
+
+  speakWaiting += 1;
+  const job = speakQueue.then(() => synthesize(text, lang));
+  speakQueue = job.catch(() => {});
+  try {
+    const wav = await job;
+    res.writeHead(200, { "Content-Type": "audio/wav", "Content-Length": wav.length, "Cache-Control": "no-store" });
+    res.end(wav);
+  } catch {
+    sendJson(res, 500, { error: "voice_failed" });
+  } finally {
+    speakWaiting -= 1;
+  }
 }
 
 // ── Conversation ────────────────────────────────────────────────────
@@ -403,6 +479,9 @@ function route(req, res) {
     res.writeHead(400);
     return res.end();
   }
+  if (req.method === "POST" && url.pathname === "/speak") {
+    return handleSpeak(req, res).catch(() => sendJson(res, 500, { error: "Internal error" }));
+  }
   if (req.method === "POST" && url.pathname === "/messages") {
     return handlePostMessage(req, res).catch(() => sendJson(res, 500, { error: "Internal error" }));
   }
@@ -410,6 +489,7 @@ function route(req, res) {
     return sendJson(res, 405, { error: "Method not allowed" });
   }
   if (url.pathname === "/messages/next") return handleNextMessage(res, url);
+  if (url.pathname === "/config") return sendJson(res, 200, { voice: ttsReady });
   if (url.pathname === "/threads") return handleListThreads(res);
   const thread = url.pathname.match(/^\/threads\/([0-9a-f]{12})$/);
   if (thread) return handleGetThread(res, thread[1]);

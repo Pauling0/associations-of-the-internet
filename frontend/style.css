@@ -414,10 +414,14 @@ body {
   font-size: 0.8125rem;
 }
 
-.voice-option input {
-  width: 1.1rem;
-  height: 1.1rem;
-  accent-color: var(--ink);
+.voice-option select {
+  font: inherit;
+  color: var(--ink);
+  background: var(--paper);
+  border: var(--px) solid var(--ink);
+  border-radius: 0;
+  padding: 0.35rem 0.4rem;
+  min-height: 2.25rem;
 }
 
 /* Only the chosen mode shows its parts. */
