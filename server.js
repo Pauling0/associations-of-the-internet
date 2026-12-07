@@ -17,6 +17,7 @@
 //   DATA_DIR            where cache and messages are kept, default ./data
 //   HOURLY_LIMIT        GIPHY searches per rolling hour, default 95
 //   PER_IP_DAILY_LIMIT  uncached lookups per visitor per day, default 60
+//   TRUST_PROXY         set to 1 when a reverse proxy sits in front (visitor address)
 //   CACHE_TTL_SECONDS   default 2592000 (30 days)
 //
 // Local:  node --env-file=.env server.js
@@ -33,6 +34,7 @@ const HOUR_MS = 60 * 60 * 1000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "data");
 const MAX_WORDS = 25;
 const MAX_OPEN_MESSAGES = 500;
+const MAX_MESSAGES = 5000;
 const MESSAGES_PER_IP_PER_DAY = 20;
 const CACHE_TTL_MS = (parseInt(process.env.CACHE_TTL_SECONDS, 10) || 60 * 60 * 24 * 30) * 1000;
 const MAX_CACHE_ENTRIES = 20000;
@@ -156,8 +158,14 @@ async function handleGif(req, res, url) {
   sendJson(res, 200, value, { "X-Cache": "MISS" });
 }
 
+// Behind a reverse proxy (TRUST_PROXY=1) the visitor's address is the last entry
+// of X-Forwarded-For, the one the proxy appended; earlier entries can be forged.
 function clientIp(req) {
-  return (req.headers["x-forwarded-for"] || "").split(",")[0].trim() || req.socket.remoteAddress || "unknown";
+  if (process.env.TRUST_PROXY === "1") {
+    const last = String(req.headers["x-forwarded-for"] || "").split(",").pop().trim();
+    if (last) return last;
+  }
+  return req.socket.remoteAddress || "unknown";
 }
 
 // ── Conversation ────────────────────────────────────────────────────
@@ -213,6 +221,8 @@ async function handlePostMessage(req, res) {
   const sent = c.posts.get(ip) || 0;
   if (sent >= MESSAGES_PER_IP_PER_DAY) return sendJson(res, 429, { error: "daily_limit" });
 
+  if (messages.length >= MAX_MESSAGES) return sendJson(res, 429, { error: "queue_full" });
+
   let parent = null;
   if (body.replyTo) {
     parent = messages.find(m => m.id === body.replyTo);
@@ -252,7 +262,7 @@ function handleNextMessage(res, url) {
 function handleGetMessage(res, url, id) {
   const m = messages.find(x => x.id === id);
   const k = url.searchParams.get("k") || "";
-  const ok = m && k.length === m.key.length && crypto.timingSafeEqual(Buffer.from(k), Buffer.from(m.key));
+  const ok = m && /^[0-9a-f]{24}$/.test(k) && crypto.timingSafeEqual(Buffer.from(k), Buffer.from(m.key));
   if (!ok) return sendJson(res, 404, { error: "Message not found" });
   const reply = m.replyId ? messages.find(x => x.id === m.replyId) : null;
   sendJson(res, 200, {
@@ -262,7 +272,13 @@ function handleGetMessage(res, url, id) {
 }
 
 function handleStatic(req, res, url) {
-  let rel = decodeURIComponent(url.pathname);
+  let rel;
+  try {
+    rel = decodeURIComponent(url.pathname);
+  } catch {
+    res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+    return res.end("Bad request");
+  }
   if (rel.endsWith("/")) rel += "index.html";
   const file = path.normalize(path.join(FRONTEND, rel));
   if (!file.startsWith(FRONTEND + path.sep) || !TYPES[path.extname(file)]) {
@@ -284,10 +300,11 @@ function handleStatic(req, res, url) {
   });
 }
 
-http.createServer((req, res) => {
+function route(req, res) {
   let url;
   try {
-    url = new URL(req.url, "http://localhost");
+    // Prefixing the origin keeps a path like "//example.org" from being read as a host.
+    url = new URL("http://localhost" + req.url);
   } catch {
     res.writeHead(400);
     return res.end();
@@ -305,4 +322,13 @@ http.createServer((req, res) => {
     return handleGif(req, res, url).catch(() => sendJson(res, 500, { error: "Internal error" }));
   }
   handleStatic(req, res, url);
+}
+
+http.createServer((req, res) => {
+  try {
+    route(req, res);
+  } catch {
+    if (!res.headersSent) sendJson(res, 500, { error: "Internal error" });
+    else res.end();
+  }
 }).listen(PORT, () => console.log(`listening on :${PORT}`));

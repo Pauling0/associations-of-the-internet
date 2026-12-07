@@ -547,6 +547,22 @@ async function openOwnMessage(id, key) {
   }
 }
 
+// Two ways to use the page: turn one sentence into GIFs, or talk to strangers in GIFs.
+const modeButtons = document.querySelectorAll(".mode-btn");
+
+function setMode(mode) {
+  document.body.dataset.mode = mode;
+  modeButtons.forEach(b => b.setAttribute("aria-pressed", b.dataset.mode === mode));
+  if (mode === "satz") state.replyTo = null;
+  updateSendButton();
+  els.goBtn.textContent = mode === "satz" ? "GIFs zeigen" : "Meinen Satz als GIFs zeigen";
+  try {
+    localStorage.setItem("aoti-mode", mode);
+  } catch {}
+}
+
+modeButtons.forEach(b => b.addEventListener("click", () => setMode(b.dataset.mode)));
+
 els.fetchBtn.addEventListener("click", fetchForeign);
 els.sendBtn.addEventListener("click", sendMessage);
 els.replyCancel.addEventListener("click", () => {
@@ -557,6 +573,12 @@ renderOwnMessages();
 
 // Opened from a link: ?m=…&k=… (own message) or ?text=…&lang=de|en (shared sentence)
 const params = new URLSearchParams(location.search);
+let savedMode = "satz";
+try {
+  savedMode = localStorage.getItem("aoti-mode") === "gespraech" ? "gespraech" : "satz";
+} catch {}
+setMode(params.get("m") ? "gespraech" : params.get("text") ? "satz" : savedMode);
+
 if (params.get("m") && params.get("k")) {
   openOwnMessage(params.get("m"), params.get("k"));
 } else if (params.get("text")) {
