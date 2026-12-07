@@ -7,7 +7,9 @@
 //      answer is 429 with `retryAt`, the time the next search becomes possible.
 //   3. Conversation: a sentence can be put into a queue (POST /messages),
 //      a stranger gets it as GIFs only (GET /messages/next) and can reply.
-//      The author sees the reply through a private link (GET /messages/:id?k=…).
+//      Every message can be answered exactly once; the reply waits in the
+//      queue for the next answer. The author sees the reply to their message
+//      through a private link (GET /messages/:id?k=…).
 //
 // Configuration (environment variables):
 //   GIPHY_API_KEY       required
@@ -216,7 +218,7 @@ async function handlePostMessage(req, res) {
     parent = messages.find(m => m.id === body.replyTo);
     if (!parent) return sendJson(res, 404, { error: "Message not found" });
     if (parent.replyId) return sendJson(res, 409, { error: "already_answered" });
-  } else if (messages.filter(m => !m.replyTo && !m.replyId).length >= MAX_OPEN_MESSAGES) {
+  } else if (messages.filter(m => !m.replyId).length >= MAX_OPEN_MESSAGES) {
     return sendJson(res, 429, { error: "queue_full" });
   }
 
@@ -237,10 +239,12 @@ async function handlePostMessage(req, res) {
   sendJson(res, 201, { id: message.id, key: message.key });
 }
 
-// Oldest unanswered message that is not one of the caller's own.
+// Oldest unanswered message that is not one of the caller's own. Replies wait
+// in the same queue, so a conversation grows link by link, possibly between
+// many people: every message gets exactly one answer.
 function handleNextMessage(res, url) {
   const own = new Set((url.searchParams.get("not") || "").split(",").slice(0, 200));
-  const next = messages.find(m => !m.replyTo && !m.replyId && !own.has(m.id));
+  const next = messages.find(m => !m.replyId && !own.has(m.id));
   sendJson(res, 200, { message: next ? picturesOnly(next) : null });
 }
 
