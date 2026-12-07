@@ -17,7 +17,7 @@ The GIPHY key is visible to every visitor. That is how GIPHY intends browser use
 
 ## Export
 
-"Als Video speichern" records the sequence in the browser (the clips are played onto a canvas and the canvas is recorded). Sound is optional: the visitor's own voice, recorded locally while speaking and never uploaded, or a computer voice made on the server by [Piper](https://github.com/OHF-Voice/piper1-gpl) (`POST /speak`). Piper runs as a separate program; without it the page simply offers no computer voice.
+"Video speichern" records the sequence in the browser (the clips are played onto a canvas and the canvas is recorded). Sound is optional: the visitor's own voice, recorded locally while speaking and never uploaded, or a computer voice made on the server by [Piper](https://github.com/OHF-Voice/piper1-gpl) (`POST /speak`). Piper runs as a separate program; without it the page simply offers no computer voice.
 
 ## Run locally
 

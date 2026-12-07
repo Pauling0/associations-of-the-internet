@@ -543,7 +543,7 @@ function renderOwnMessages() {
 
 function updateSendButton() {
   els.sendBtn.hidden = !state.canSend;
-  els.sendBtn.textContent = state.replyTo ? "Antwort abschicken" : "In die Warteschlange schicken";
+  els.sendBtn.textContent = state.replyTo ? "Antwort abschicken" : "Satz abschicken";
   els.replyBanner.hidden = !state.replyTo;
   const mode = document.body.dataset.mode;
   els.shareBtn.hidden = !(state.threadId || (state.sharedText && mode === "satz"));
@@ -586,7 +586,7 @@ async function fetchForeign() {
     const res = await fetch(`messages/next?not=${not}`);
     const { message } = await res.json();
     if (!message) {
-      setTalkStatus("Gerade wartet keine Nachricht. Schick selbst einen Satz in die Warteschlange.");
+      setTalkStatus("Gerade wartet keine Nachricht. Schick selbst einen Satz ab.");
     } else {
       setTalkStatus("");
       await showForeign(message);
@@ -620,7 +620,7 @@ async function sendMessage() {
       localStorage.setItem("aoti-messages", JSON.stringify(list.slice(-50)));
       setStatus(state.replyTo
         ? "Antwort abgeschickt. Unter „Deine Nachrichten“ siehst du, ob das Gespräch weitergeht."
-        : "In der Warteschlange. Unter „Deine Nachrichten“ siehst du, ob jemand geantwortet hat.", "success");
+        : "Abgeschickt. Unter „Deine Nachrichten“ siehst du, ob jemand geantwortet hat.", "success");
       state.canSend = false;
       state.replyTo = null;
       updateSendButton();
@@ -631,7 +631,7 @@ async function sendMessage() {
     } else if (body.error === "daily_limit") {
       setStatus("Du hast heute schon sehr viele Nachrichten geschickt. Morgen geht es weiter.", "error");
     } else if (body.error === "queue_full") {
-      setStatus("Die Warteschlange ist voll. Antworte erst auf eine fremde Nachricht.", "error");
+      setStatus("Gerade warten schon sehr viele Sätze auf eine Antwort. Antworte erst auf einen davon.", "error");
     } else {
       setStatus("Die Nachricht konnte nicht gespeichert werden. Versuch es noch einmal.", "error");
     }
