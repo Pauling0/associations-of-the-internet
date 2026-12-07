@@ -555,9 +555,8 @@ function updateSendButton() {
   if (state.voice && state.voice.text === state.sharedText) sounds.push(["own", "meine Stimme"]);
   const wanted = els.audioSelect.value;
   els.audioSelect.replaceChildren(...sounds.map(([value, label]) => new Option(label, value)));
-  // Until the visitor picks one, offer the richest sound available.
-  els.audioSelect.value = state.soundChosen && sounds.some(s => s[0] === wanted)
-    ? wanted : sounds[sounds.length - 1][0];
+  // No sound unless the visitor picks one.
+  els.audioSelect.value = sounds.some(s => s[0] === wanted) ? wanted : "none";
   els.voiceOption.hidden = sounds.length === 1;
   els.nativeShareBtn.hidden = !(state.videoFile && navigator.canShare && navigator.canShare({ files: [state.videoFile] }));
   els.threadBtn.hidden = !(state.threadOffer && mode === "gespraech");
@@ -889,7 +888,6 @@ async function exportVideo() {
   updateSendButton();
 }
 
-els.audioSelect.addEventListener("change", () => { state.soundChosen = true; });
 els.exportBtn.addEventListener("click", exportVideo);
 settings.then(c => {
   state.hasComputerVoice = Boolean(c.voice);
