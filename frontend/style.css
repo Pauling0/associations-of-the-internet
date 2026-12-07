@@ -521,6 +521,10 @@ body[data-mode="gespraech"] .example {
   color: var(--live);
 }
 
+.privacy summary { cursor: pointer; color: var(--link); text-decoration: underline; }
+.privacy ul { list-style: square; padding-left: 1.2rem; margin: 0.5rem 0; max-width: 40em; }
+.privacy li + li { margin-top: 0.3rem; }
+
 @media (max-width: 560px) {
   .app { padding: 2rem 1rem 3rem; gap: 1.5rem; }
   .mic-btn { width: 3.75rem; }
