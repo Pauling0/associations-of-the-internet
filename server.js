@@ -1,10 +1,12 @@
 // Associations of the Internet — one small Node service, no dependencies.
 //
 //   1. Serves the static page from ./frontend
-//   2. GET /gif?word=…&lang=de-DE → first GIPHY search result for that word.
-//      The GIPHY key stays on the server and results are cached. GIPHY allows
-//      a fixed number of searches per hour; when that budget is used up the
-//      answer is 429 with `retryAt`, the time the next search becomes possible.
+//   2. GET /config hands the page the GIPHY key. The page asks GIPHY directly:
+//      GIPHY's rules want searches to come from the browser, not through a
+//      server, and forbid keeping search results. So nothing from GIPHY is
+//      stored here except the ids of the GIFs in conversation messages.
+//      POST /limit lets a browser report that GIPHY's hourly budget is used up,
+//      so everyone can be told when it is likely to be back.
 //   3. Conversation: a sentence can be put into a queue (POST /messages),
 //      a stranger gets it as GIFs only (GET /messages/next) and can reply.
 //      Every message can be answered exactly once; the reply waits in the
@@ -18,9 +20,7 @@
 // Configuration (environment variables):
 //   GIPHY_API_KEY       required
 //   PORT                default 8080
-//   DATA_DIR            where cache and messages are kept, default ./data
-//   HOURLY_LIMIT        GIPHY searches per rolling hour, default 95
-//   PER_IP_DAILY_LIMIT  uncached lookups per visitor per day, default 60
+//   DATA_DIR            where messages are kept, default ./data
 //   PIPER_PYTHON        Python that has the piper module; without it there is no computer voice
 //   PIPER_VOICES        folder with the voice files (.onnx and .onnx.json)
 //   PIPER_VOICE_DE/_EN  voice names, default de_DE-thorsten-medium / en_US-joe-medium
@@ -37,8 +37,6 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const PORT = parseInt(process.env.PORT, 10) || 8080;
-const PER_IP_LIMIT = parseInt(process.env.PER_IP_DAILY_LIMIT, 10) || 60;
-const HOURLY_LIMIT = parseInt(process.env.HOURLY_LIMIT, 10) || 95;
 const HOUR_MS = 60 * 60 * 1000;
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "data");
 const MAX_WORDS = 25;
@@ -56,9 +54,6 @@ const VOICES = {
   de: process.env.PIPER_VOICE_DE || "de_DE-thorsten-medium",
   en: process.env.PIPER_VOICE_EN || "en_US-joe-medium"
 };
-const CACHE_TTL_MS = (parseInt(process.env.CACHE_TTL_SECONDS, 10) || 60 * 60 * 24 * 30) * 1000;
-const MAX_CACHE_ENTRIES = 20000;
-
 const FRONTEND = path.join(__dirname, "frontend");
 const TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -71,9 +66,8 @@ const TYPES = {
   ".ico": "image/x-icon"
 };
 
-// ── Storage: two JSON files, written after every change ─────────────
+// ── Storage: one JSON file, written after every change ──────────────
 fs.mkdirSync(DATA_DIR, { recursive: true });
-const CACHE_FILE = path.join(DATA_DIR, "cache.json");
 const MESSAGES_FILE = path.join(DATA_DIR, "messages.json");
 
 function load(file, fallback) {
@@ -90,8 +84,8 @@ function save(file, value) {
   });
 }
 
-const cache = new Map(load(CACHE_FILE, []));   // "lang:word" → { value, expires }
-const messages = load(MESSAGES_FILE, []);      // see handlePostMessage
+// Messages written before GIFs were stored by id only are dropped on load.
+const messages = load(MESSAGES_FILE, []).filter(m => Array.isArray(m.gifs) && m.gifs.every(g => g.id));
 const byId = new Map(messages.map(m => [m.id, m]));   // kept in step with `messages`
 let threadList = null;                         // cached answer of GET /threads, reset on every change
 
@@ -104,29 +98,15 @@ function removeMessages(ids) {
   }
   threadList = null;
 }
-let counters = { day: "", perIp: new Map(), posts: new Map(), speak: new Map(), postsTotal: 0, repliesTotal: 0 };
-let giphyCalls = [];                           // times of the searches in the last hour
-let blockedUntil = 0;                          // set when GIPHY itself answers 429
-
-// Time the next GIPHY search is allowed, or 0 if one is allowed now.
-function nextSearchAt() {
-  const now = Date.now();
-  giphyCalls = giphyCalls.filter(t => t > now - HOUR_MS);
-  if (blockedUntil > now) return blockedUntil;
-  if (giphyCalls.length >= HOURLY_LIMIT) return giphyCalls[0] + HOUR_MS;
-  return 0;
-}
-
-function hourlyLimitReached(res, at) {
-  sendJson(res, 429, { error: "hourly_limit", retryAt: new Date(at).toISOString() });
-}
+let counters = { day: "", posts: new Map(), speak: new Map(), postsTotal: 0, repliesTotal: 0 };
+let limitSeenAt = 0;                           // when a browser first reported GIPHY's 429
 
 function today() {
   return new Date().toISOString().slice(0, 10);
 }
 
 function countersForToday() {
-  if (counters.day !== today()) counters = { day: today(), perIp: new Map(), posts: new Map(), speak: new Map(), postsTotal: 0, repliesTotal: 0 };
+  if (counters.day !== today()) counters = { day: today(), posts: new Map(), speak: new Map(), postsTotal: 0, repliesTotal: 0 };
   return counters;
 }
 
@@ -135,68 +115,14 @@ function sendJson(res, status, body, extra = {}) {
   res.end(JSON.stringify(body));
 }
 
-async function handleGif(req, res, url) {
-  const word = (url.searchParams.get("word") || "").trim().toLowerCase();
-  const lang = (url.searchParams.get("lang") || "en-US").trim();
-  if (!word || word.length > 60) return sendJson(res, 400, { error: "Invalid 'word' parameter" });
-  if (!/^[a-z]{2}-[A-Z]{2}$/.test(lang)) return sendJson(res, 400, { error: "Invalid 'lang' parameter" });
-
-  const key = `${lang}:${word}`;
-  const hit = cache.get(key);
-  if (hit && hit.expires > Date.now()) return sendJson(res, 200, hit.value, { "X-Cache": "HIT" });
-
-  if (!process.env.GIPHY_API_KEY) return sendJson(res, 503, { error: "GIPHY key is not configured" });
-
-  // Limits only count lookups that actually go out to GIPHY.
-  const wait = nextSearchAt();
-  if (wait) return hourlyLimitReached(res, wait);
-  const c = countersForToday();
-  const ip = visitorKey(req);
-  const used = c.perIp.get(ip) || 0;
-  if (used >= PER_IP_LIMIT) return sendJson(res, 429, { error: "daily_limit" });
-  c.perIp.set(ip, used + 1);
-  giphyCalls.push(Date.now());
-
-  const giphy = new URL("https://api.giphy.com/v1/gifs/search");
-  giphy.searchParams.set("api_key", process.env.GIPHY_API_KEY);
-  giphy.searchParams.set("q", word);
-  giphy.searchParams.set("limit", "1");
-  giphy.searchParams.set("offset", "0");
-  giphy.searchParams.set("rating", "pg-13");
-  giphy.searchParams.set("lang", lang.split("-")[0]);
-
-  let data;
-  try {
-    const r = await fetch(giphy, { signal: AbortSignal.timeout(8000) });
-    if (r.status === 429) {
-      // GIPHY counts differently than we do: stop until our oldest search is an hour old.
-      blockedUntil = (giphyCalls[0] || Date.now()) + HOUR_MS;
-      return hourlyLimitReached(res, blockedUntil);
-    }
-    if (!r.ok) return sendJson(res, 502, { error: `GIPHY returned ${r.status}` });
-    data = await r.json();
-  } catch (err) {
-    return sendJson(res, 502, { error: "GIPHY could not be reached" });
-  }
-
-  const first = data?.data?.[0];
-  const value = first
-    ? {
-        url: first.images?.fixed_height?.url || first.images?.original?.url || null,
-        mp4: first.images?.fixed_height?.mp4 || null,   // same clip as video, used for the export
-        id: first.id,
-        title: first.title || word
-      }
-    : { url: null, id: null, title: word };
-
-  if (cache.size >= MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value);
-  cache.set(key, { value, expires: Date.now() + CACHE_TTL_MS });
-  save(CACHE_FILE, [...cache]);
-  sendJson(res, 200, value, { "X-Cache": "MISS" });
+// A browser got "too many requests" from GIPHY. The key's budget is shared by all
+// visitors, so remember when that first happened: an hour later it should be back.
+// This is a hint for the message on the page, nothing is blocked because of it.
+function handleLimit(res) {
+  if (Date.now() - limitSeenAt > HOUR_MS) limitSeenAt = Date.now();
+  sendJson(res, 200, { retryAt: new Date(limitSeenAt + HOUR_MS).toISOString() });
 }
 
-// Behind a reverse proxy (TRUST_PROXY=1) the visitor's address is the last entry
-// of X-Forwarded-For, the one the proxy appended; earlier entries can be forged.
 function clientIp(req) {
   if (process.env.TRUST_PROXY === "1") {
     const last = String(req.headers["x-forwarded-for"] || "").split(",").pop().trim();
@@ -287,7 +213,8 @@ async function handleSpeak(req, res) {
 }
 
 // ── Conversation ────────────────────────────────────────────────────
-// A message: { id, key, at, lang, text, gifs: [{ word, url }], replyTo, replyId }
+// A message: { id, key, at, lang, text, gifs: [{ word, id }], replyTo, replyId }
+// (`id` inside gifs is GIPHY's id of the GIF; the browser fetches the picture fresh.)
 // `key` is the author's secret. Strangers only ever get the GIF addresses,
 // never the text or the words.
 
@@ -309,16 +236,9 @@ function readBody(req, limit = 20000) {
   });
 }
 
-function isGiphyUrl(value) {
-  try {
-    const u = new URL(value);
-    return u.protocol === "https:" && (u.hostname === "giphy.com" || u.hostname.endsWith(".giphy.com"));
-  } catch {
-    return false;
-  }
-}
+const isGiphyId = value => typeof value === "string" && /^[A-Za-z0-9]{4,40}$/.test(value);
 
-const picturesOnly = m => ({ id: m.id, at: m.at, gifs: m.gifs.map(g => g.url) });
+const picturesOnly = m => ({ id: m.id, at: m.at, gifs: m.gifs.map(g => g.id) });
 
 async function handlePostMessage(req, res) {
   let body;
@@ -331,7 +251,7 @@ async function handlePostMessage(req, res) {
   const lang = /^[a-z]{2}-[A-Z]{2}$/.test(body.lang) ? body.lang : "de-DE";
   const gifs = Array.isArray(body.gifs) ? body.gifs.slice(0, MAX_WORDS) : [];
   const valid = gifs.length > 0 && gifs.every(g =>
-    g && typeof g.word === "string" && g.word.length <= 60 && isGiphyUrl(g.url));
+    g && typeof g.word === "string" && g.word.length <= 60 && isGiphyId(g.id));
   if (!text || !valid) return sendJson(res, 400, { error: "Invalid message" });
 
   const c = countersForToday();
@@ -365,7 +285,7 @@ async function handlePostMessage(req, res) {
     at: new Date().toISOString(),
     lang,
     text,
-    gifs: gifs.map(g => ({ word: g.word, url: g.url })),
+    gifs: gifs.map(g => ({ word: g.word, id: g.id })),
     replyTo: parent ? parent.id : null,
     replyId: null
   };
@@ -424,7 +344,7 @@ function handleGetThread(res, id) {
   const m = byId.get(id);
   if (!m) return sendJson(res, 404, { error: "Conversation not found" });
   const chain = threadOf(m);
-  sendJson(res, 200, { id: chain[0].id, messages: chain.map(x => ({ at: x.at, gifs: x.gifs.map(g => g.url) })) });
+  sendJson(res, 200, { id: chain[0].id, messages: chain.map(x => ({ at: x.at, gifs: x.gifs.map(g => g.id) })) });
 }
 
 // The author's view of one message: their own words, and the reply as pictures.
@@ -479,6 +399,7 @@ function route(req, res) {
     res.writeHead(400);
     return res.end();
   }
+  if (req.method === "POST" && url.pathname === "/limit") return handleLimit(res);
   if (req.method === "POST" && url.pathname === "/speak") {
     return handleSpeak(req, res).catch(() => sendJson(res, 500, { error: "Internal error" }));
   }
@@ -489,15 +410,12 @@ function route(req, res) {
     return sendJson(res, 405, { error: "Method not allowed" });
   }
   if (url.pathname === "/messages/next") return handleNextMessage(res, url);
-  if (url.pathname === "/config") return sendJson(res, 200, { voice: ttsReady });
+  if (url.pathname === "/config") return sendJson(res, 200, { voice: ttsReady, giphyKey: process.env.GIPHY_API_KEY || "" });
   if (url.pathname === "/threads") return handleListThreads(res);
   const thread = url.pathname.match(/^\/threads\/([0-9a-f]{12})$/);
   if (thread) return handleGetThread(res, thread[1]);
   const one = url.pathname.match(/^\/messages\/([0-9a-f]{12})$/);
   if (one) return handleGetMessage(res, url, one[1]);
-  if (url.pathname === "/gif") {
-    return handleGif(req, res, url).catch(() => sendJson(res, 500, { error: "Internal error" }));
-  }
   handleStatic(req, res, url);
 }
 

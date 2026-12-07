@@ -5,13 +5,15 @@ Speak or type a sentence and watch it as a sequence of GIFs: for every word, the
 ## How it works
 
 - `frontend/` is the page: plain HTML, CSS and JavaScript, no build step. Speech input uses the browser's Web Speech API; typing always works.
-- `server.js` is a small Node service without dependencies. It serves the page and answers `GET /gif?word=…&lang=de-DE` with the first GIPHY result. The GIPHY key stays on the server and results are cached. GIPHY allows a fixed number of searches per hour; when they are used up, the page says at what time it continues.
+- `server.js` is a small Node service without dependencies. It serves the page, stores the conversation messages and hands the page its GIPHY key. The page asks GIPHY directly from the browser, as GIPHY's rules require; search results are not cached or stored. GIPHY allows a fixed number of searches per hour for all visitors together; when they are used up, the page says at what time it is likely to continue.
 
 ## Conversation
 
 The installation was a conversation between two people who only saw each other's GIFs. The page keeps that: a sentence can be put into a queue, a stranger sees it as GIFs only and replies with a sentence of their own. The wording is never shown to the other side. Every message can be answered exactly once, and the reply then waits for the next answer, so a conversation grows over time, possibly between many people. A whole conversation can be watched and shared as one sequence of GIFs, again without any words. Authors find replies through a private link that is kept in their browser.
 
-Messages and the search cache are stored as JSON files in `DATA_DIR` (default `./data`).
+Messages are stored as a JSON file in `DATA_DIR` (default `./data`). Of the GIFs only GIPHY's ids are kept; the pictures are fetched fresh from GIPHY whenever a message is shown.
+
+The GIPHY key is visible to every visitor. That is how GIPHY intends browser use; use a key that serves only this page.
 
 ## Export
 

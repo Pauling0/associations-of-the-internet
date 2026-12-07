@@ -3,9 +3,14 @@
 // Frontend logic: Web Speech API + GIF lookup + slideshow
 // ─────────────────────────────────────────────────────────────────────
 
-// The page and the GIF lookup come from the same server (see server.js),
-// so the lookup address is relative to wherever the page is hosted.
-const GIF_ENDPOINT = "gif";
+// GIPHY is asked directly from this page, as its rules require. The key arrives
+// with the page's settings (see server.js, GET /config).
+const GIPHY = "https://api.giphy.com/v1/gifs";
+let giphyKey = "";
+const settings = fetch("config").then(r => r.json()).then(c => {
+  giphyKey = c.giphyKey || "";
+  return c;
+}).catch(() => ({}));
 
 // Words to skip when querying Giphy (low semantic value, would clutter slideshow).
 const STOP_WORDS = {
@@ -112,11 +117,11 @@ function setStatus(msg, type = "") {
 
 // GIPHY allows a fixed number of searches per hour for everyone together.
 function limitMessage(err) {
-  if (err.code === "hourly_limit" && err.retryAt) {
-    const at = new Date(err.retryAt).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
-    return `Für diese Stunde sind alle GIF-Suchen aufgebraucht. Ab ${at} Uhr geht es weiter. Wörter, die schon einmal gesucht wurden, funktionieren weiterhin.`;
-  }
-  return "Du hast heute sehr viele neue Wörter gesucht. Morgen geht es weiter.";
+  const at = err.retryAt
+    ? new Date(err.retryAt).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" })
+    : null;
+  return "GIPHY erlaubt dieser Seite nur eine bestimmte Zahl von Suchen pro Stunde, und die sind gerade aufgebraucht. " +
+    (at ? `Voraussichtlich ab ${at} Uhr geht es weiter.` : "In spätestens einer Stunde geht es weiter.");
 }
 
 function tokenize(text, lang) {
@@ -129,17 +134,49 @@ function tokenize(text, lang) {
     .filter(w => w.length > 1 && !stops.has(w));
 }
 
+// GIPHY answered "too many requests": the key's hourly budget is used up for
+// everybody. Our server remembers when that was first seen and says when to retry.
+async function limitReached() {
+  const err = new Error("GIPHY: hourly limit");
+  err.code = "hourly_limit";
+  try {
+    const res = await fetch("limit", { method: "POST" });
+    err.retryAt = (await res.json()).retryAt;
+  } catch {}
+  return err;
+}
+
+async function giphy(path, query) {
+  await settings;
+  if (!giphyKey) throw new Error("no key");
+  const res = await fetch(`${GIPHY}${path}?${new URLSearchParams({ api_key: giphyKey, ...query })}`);
+  if (res.status === 429) throw await limitReached();
+  if (!res.ok) throw new Error(`GIPHY ${res.status}`);
+  return (await res.json()).data;
+}
+
+// What the page keeps of a GIPHY result: its id and the addresses exactly as given.
+const picture = g => ({
+  id: g.id,
+  url: g.images?.fixed_height?.url || g.images?.original?.url || null,
+  mp4: g.images?.fixed_height?.mp4 || null
+});
+
+// First search result for a word, or null.
 async function fetchGif(word, lang) {
-  const url = `${GIF_ENDPOINT}?word=${encodeURIComponent(word)}&lang=${encodeURIComponent(lang)}`;
-  const res = await fetch(url);
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    const err = new Error(`HTTP ${res.status}: ${body.error || res.statusText}`);
-    err.code = body.error;
-    err.retryAt = body.retryAt;
-    throw err;
+  const data = await giphy("/search", { q: word, limit: 1, offset: 0, rating: "pg-13", lang: lang.split("-")[0] });
+  return data[0] ? picture(data[0]) : null;
+}
+
+// Pictures for stored ids (conversation messages), in the given order. GIFs that
+// GIPHY no longer has are left out.
+async function fetchByIds(ids) {
+  const found = new Map();
+  for (let i = 0; i < ids.length; i += 50) {
+    const data = await giphy("", { ids: [...new Set(ids.slice(i, i + 50))].join(",") });
+    data.forEach(g => found.set(g.id, picture(g)));
   }
-  return res.json(); // { url, id } or { url: null, id: null } if no result
+  return ids.map(id => found.get(id)).filter(p => p && p.url);
 }
 
 // ─────────────────────────────────────────────────────────────────────
@@ -260,11 +297,11 @@ async function processInput() {
   let limitError = null;
   results.forEach((r, i) => {
     if (r.status === "fulfilled" && r.value && r.value.url) {
-      gifs.push({ word: limited[i], url: r.value.url, mp4: r.value.mp4 || null });
+      gifs.push({ word: limited[i], ...r.value });
     } else {
       failed++;
       if (r.status === "rejected") {
-        if (r.reason?.code === "hourly_limit" || r.reason?.code === "daily_limit") limitError = r.reason;
+        if (r.reason?.code === "hourly_limit") limitError = r.reason;
         console.warn(`Fehler für "${limited[i]}":`, r.reason?.message);
       }
     }
@@ -283,7 +320,7 @@ async function processInput() {
     const broken = results.some(r => r.status === "rejected");
     setStatus(broken
       ? (location.protocol === "file:"
-        ? "Die Seite ist als Datei geöffnet. Die GIF-Suche läuft nur über den Server, lokal unter http://localhost:8080."
+        ? "Die Seite ist als Datei geöffnet. Sie braucht ihren Server, lokal unter http://localhost:8080."
         : "Die GIF-Suche ist gerade nicht erreichbar. Versuch es gleich noch einmal.")
       : "Zu diesen Wörtern gibt es keine GIFs. Versuch es mit einem anderen Satz.", "error");
     return;
@@ -527,8 +564,10 @@ function updateSendButton() {
 }
 
 // Show somebody else's message: pictures only, no words.
-function showForeign(message) {
-  state.gifs = message.gifs.map(url => ({ word: "", url }));
+async function showForeign(message) {
+  const pictures = await fetchByIds(message.gifs);
+  if (pictures.length === 0) throw new Error("no pictures");
+  state.gifs = pictures.map(p => ({ word: "", ...p }));
   state.currentIndex = 0;
   state.canSend = false;
   state.replyTo = message.id;
@@ -551,11 +590,12 @@ async function fetchForeign() {
       setTalkStatus("Gerade wartet keine Nachricht. Schick selbst einen Satz in die Warteschlange.");
     } else {
       setTalkStatus("");
-      showForeign(message);
+      await showForeign(message);
       setStatus("Das hat jemand gesagt. Antworte mit einem eigenen Satz.");
     }
-  } catch {
-    setTalkStatus("Die Warteschlange ist gerade nicht erreichbar. Versuch es gleich noch einmal.", "error");
+  } catch (err) {
+    setTalkStatus(err.code === "hourly_limit" ? limitMessage(err)
+      : "Die Nachricht konnte gerade nicht geladen werden. Versuch es gleich noch einmal.", "error");
   }
   els.fetchBtn.disabled = false;
 }
@@ -567,7 +607,12 @@ async function sendMessage() {
     const res = await fetch("messages", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text: state.sharedText, lang: state.lang, gifs: state.gifs, replyTo: state.replyTo })
+      body: JSON.stringify({
+        text: state.sharedText,
+        lang: state.lang,
+        gifs: state.gifs.map(g => ({ word: g.word, id: g.id })),
+        replyTo: state.replyTo
+      })
     });
     const body = await res.json().catch(() => ({}));
     if (res.status === 201) {
@@ -605,13 +650,15 @@ async function openOwnMessage(id, key) {
     const m = await res.json();
     const offer = m.thread && m.thread.count > 1 ? m.thread.id : null;
     if (m.reply) {
-      showForeign(m.reply);
+      await showForeign(m.reply);
       state.threadOffer = offer;
       updateSendButton();
       setStatus(`Auf deinen Satz „${m.text}“ kam diese Antwort. Du kannst zurückantworten.`, "success");
     } else {
       setLang(m.lang);
-      state.gifs = m.gifs;
+      const pictures = await fetchByIds(m.gifs.map(g => g.id));
+      const words = new Map(m.gifs.map(g => [g.id, g.word]));
+      state.gifs = pictures.map(p => ({ word: words.get(p.id) || "", ...p }));
       state.currentIndex = 0;
       state.sharedText = m.text;
       state.threadId = null;
@@ -621,8 +668,8 @@ async function openOwnMessage(id, key) {
       startSlideshow();
       setStatus("Auf diesen Satz hat noch niemand geantwortet. Schau später wieder vorbei.");
     }
-  } catch {
-    setStatus("Diese Nachricht gibt es nicht mehr.", "error");
+  } catch (err) {
+    setStatus(err.code === "hourly_limit" ? limitMessage(err) : "Diese Nachricht gibt es nicht mehr.", "error");
   }
 }
 
@@ -633,8 +680,12 @@ async function showThread(id) {
     if (!res.ok) throw new Error();
     const thread = await res.json();
     const n = thread.messages.length;
+    const pictures = await fetchByIds(thread.messages.flatMap(m => m.gifs));
+    const byId = new Map(pictures.map(p => [p.id, p]));
     state.gifs = thread.messages.flatMap((m, i) =>
-      m.gifs.map((url, k) => ({ word: "", url, first: k === 0, label: `Satz ${i + 1} von ${n}` })));
+      m.gifs.filter(id => byId.has(id))
+        .map((id, k) => ({ word: "", ...byId.get(id), first: k === 0, label: `Satz ${i + 1} von ${n}` })));
+    if (state.gifs.length === 0) throw new Error("no pictures");
     state.currentIndex = 0;
     state.canSend = false;
     state.replyTo = null;
@@ -646,8 +697,8 @@ async function showThread(id) {
     startSlideshow();
     setStatus(`Ein Gespräch aus ${n} Sätzen. Mit „Link kopieren“ kannst du es weitergeben.`);
     els.gifContainer.scrollIntoView({ behavior: "smooth", block: "center" });
-  } catch {
-    setStatus("Dieses Gespräch gibt es nicht mehr.", "error");
+  } catch (err) {
+    setStatus(err.code === "hourly_limit" ? limitMessage(err) : "Dieses Gespräch gibt es nicht mehr.", "error");
   }
 }
 
@@ -682,10 +733,6 @@ renderThreads();
 
 const VIDEO = { w: 720, h: 720, stage: 600 };
 
-function clipUrl(gif) {
-  return gif.mp4 || gif.url.replace(/\.gif(\?|$)/, ".mp4$1");
-}
-
 function loadClip(gif) {
   return new Promise((resolve, reject) => {
     const v = document.createElement("video");
@@ -696,7 +743,8 @@ function loadClip(gif) {
     v.preload = "auto";
     v.onloadeddata = () => resolve(v);
     v.onerror = () => reject(new Error("clip"));
-    v.src = clipUrl(gif);
+    if (!gif.mp4) return reject(new Error("clip"));
+    v.src = gif.mp4;
   });
 }
 
@@ -843,10 +891,10 @@ async function exportVideo() {
 
 els.audioSelect.addEventListener("change", () => { state.soundChosen = true; });
 els.exportBtn.addEventListener("click", exportVideo);
-fetch("config").then(r => r.json()).then(c => {
+settings.then(c => {
   state.hasComputerVoice = Boolean(c.voice);
   updateSendButton();
-}).catch(() => {});
+});
 els.nativeShareBtn.addEventListener("click", async () => {
   try {
     await navigator.share({ files: [state.videoFile], title: "Associations of the Internet" });

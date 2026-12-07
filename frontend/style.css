@@ -279,6 +279,20 @@ body {
   image-rendering: pixelated;
 }
 
+.giphy-mark {
+  align-self: flex-end;
+  margin-right: 8px;
+  line-height: 0;
+  border: var(--px) solid var(--ink);
+  background: var(--paper);
+}
+
+.giphy-mark img {
+  display: block;
+  width: 150px;
+  height: auto;
+}
+
 .current-word {
   font-family: var(--pixel-font);
   font-weight: 700;
