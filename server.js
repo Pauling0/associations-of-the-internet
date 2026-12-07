@@ -9,7 +9,8 @@
 //      a stranger gets it as GIFs only (GET /messages/next) and can reply.
 //      Every message can be answered exactly once; the reply waits in the
 //      queue for the next answer. The author sees the reply to their message
-//      through a private link (GET /messages/:id?k=…).
+//      through a private link (GET /messages/:id?k=…). A whole conversation
+//      can be watched as one sequence of GIFs (GET /threads, /threads/:id).
 //
 // Configuration (environment variables):
 //   GIPHY_API_KEY       required
@@ -35,6 +36,7 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "data");
 const MAX_WORDS = 25;
 const MAX_OPEN_MESSAGES = 500;
 const MAX_MESSAGES = 5000;
+const MESSAGES_PER_DAY = 300;
 const MESSAGES_PER_IP_PER_DAY = 20;
 const CACHE_TTL_MS = (parseInt(process.env.CACHE_TTL_SECONDS, 10) || 60 * 60 * 24 * 30) * 1000;
 const MAX_CACHE_ENTRIES = 20000;
@@ -72,7 +74,7 @@ function save(file, value) {
 
 const cache = new Map(load(CACHE_FILE, []));   // "lang:word" → { value, expires }
 const messages = load(MESSAGES_FILE, []);      // see handlePostMessage
-let counters = { day: "", perIp: new Map(), posts: new Map() };
+let counters = { day: "", perIp: new Map(), posts: new Map(), postsTotal: 0 };
 let giphyCalls = [];                           // times of the searches in the last hour
 let blockedUntil = 0;                          // set when GIPHY itself answers 429
 
@@ -94,7 +96,7 @@ function today() {
 }
 
 function countersForToday() {
-  if (counters.day !== today()) counters = { day: today(), perIp: new Map(), posts: new Map() };
+  if (counters.day !== today()) counters = { day: today(), perIp: new Map(), posts: new Map(), postsTotal: 0 };
   return counters;
 }
 
@@ -221,7 +223,9 @@ async function handlePostMessage(req, res) {
   const sent = c.posts.get(ip) || 0;
   if (sent >= MESSAGES_PER_IP_PER_DAY) return sendJson(res, 429, { error: "daily_limit" });
 
-  if (messages.length >= MAX_MESSAGES) return sendJson(res, 429, { error: "queue_full" });
+  // A flood must neither lock the store for good nor push out everything in a day.
+  if (c.postsTotal >= MESSAGES_PER_DAY) return sendJson(res, 429, { error: "daily_limit" });
+  makeRoom();
 
   let parent = null;
   if (body.replyTo) {
@@ -245,6 +249,7 @@ async function handlePostMessage(req, res) {
   if (parent) parent.replyId = message.id;
   messages.push(message);
   c.posts.set(ip, sent + 1);
+  c.postsTotal += 1;
   save(MESSAGES_FILE, messages);
   sendJson(res, 201, { id: message.id, key: message.key });
 }
@@ -258,6 +263,46 @@ function handleNextMessage(res, url) {
   sendJson(res, 200, { message: next ? picturesOnly(next) : null });
 }
 
+// All messages of the conversation a message belongs to, first to last.
+function threadOf(message) {
+  const byId = new Map(messages.map(m => [m.id, m]));
+  let first = message;
+  while (first.replyTo && byId.has(first.replyTo)) first = byId.get(first.replyTo);
+  const chain = [];
+  for (let m = first; m; m = m.replyId ? byId.get(m.replyId) : null) chain.push(m);
+  return chain;
+}
+
+// When the store is full, the conversation that has been silent longest goes.
+function makeRoom() {
+  while (messages.length >= MAX_MESSAGES) {
+    const chains = messages.filter(m => !m.replyTo).map(threadOf);
+    if (chains.length === 0) return messages.splice(0, 1);
+    chains.sort((a, b) => a[a.length - 1].at.localeCompare(b[b.length - 1].at));
+    const gone = new Set(chains[0].map(m => m.id));
+    for (let i = messages.length - 1; i >= 0; i--) if (gone.has(messages[i].id)) messages.splice(i, 1);
+  }
+}
+
+// Conversations with at least one answer, most recently continued first.
+function handleListThreads(res) {
+  const threads = messages
+    .filter(m => !m.replyTo && m.replyId)
+    .map(m => threadOf(m))
+    .map(chain => ({ id: chain[0].id, count: chain.length, at: chain[chain.length - 1].at }))
+    .sort((a, b) => b.at.localeCompare(a.at))
+    .slice(0, 30);
+  sendJson(res, 200, { threads });
+}
+
+// A whole conversation as pictures: anyone may watch, nobody gets the words.
+function handleGetThread(res, id) {
+  const m = messages.find(x => x.id === id);
+  if (!m) return sendJson(res, 404, { error: "Conversation not found" });
+  const chain = threadOf(m);
+  sendJson(res, 200, { id: chain[0].id, messages: chain.map(x => ({ at: x.at, gifs: x.gifs.map(g => g.url) })) });
+}
+
 // The author's view of one message: their own words, and the reply as pictures.
 function handleGetMessage(res, url, id) {
   const m = messages.find(x => x.id === id);
@@ -267,6 +312,7 @@ function handleGetMessage(res, url, id) {
   const reply = m.replyId ? messages.find(x => x.id === m.replyId) : null;
   sendJson(res, 200, {
     id: m.id, at: m.at, lang: m.lang, text: m.text, gifs: m.gifs,
+    thread: { id: threadOf(m)[0].id, count: threadOf(m).length },
     reply: reply ? picturesOnly(reply) : null
   });
 }
@@ -316,6 +362,9 @@ function route(req, res) {
     return sendJson(res, 405, { error: "Method not allowed" });
   }
   if (url.pathname === "/messages/next") return handleNextMessage(res, url);
+  if (url.pathname === "/threads") return handleListThreads(res);
+  const thread = url.pathname.match(/^\/threads\/([0-9a-f]{12})$/);
+  if (thread) return handleGetThread(res, thread[1]);
   const one = url.pathname.match(/^\/messages\/([0-9a-f]{12})$/);
   if (one) return handleGetMessage(res, url, one[1]);
   if (url.pathname === "/gif") {

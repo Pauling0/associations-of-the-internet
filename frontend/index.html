@@ -38,6 +38,12 @@
       <button type="button" class="btn" id="fetch-btn">Bilder von jemand anderem ansehen</button>
       <p id="talk-status" class="status" role="status" aria-live="polite"></p>
 
+      <div id="threads" class="mine" hidden>
+        <h3>Gespräche zum Ansehen</h3>
+        <p>Alle Sätze eines Gesprächs hintereinander, nur in Bildern.</p>
+        <ul id="threads-list"></ul>
+      </div>
+
       <div id="mine" class="mine" hidden>
         <h3>Deine Nachrichten</h3>
         <p>Öffne eine Nachricht, um zu sehen, ob jemand geantwortet hat. Die Liste liegt nur in diesem Browser.</p>
@@ -110,6 +116,7 @@
         <button type="button" class="btn" id="share-btn">Link kopieren</button>
       </div>
 
+      <button type="button" class="btn" id="thread-btn" hidden>Das ganze Gespräch ansehen</button>
       <button type="button" class="btn primary-btn send-btn" id="send-btn" hidden>In die Warteschlange schicken</button>
     </section>
 

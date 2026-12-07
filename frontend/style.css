@@ -303,6 +303,12 @@ body {
   background: var(--paper);
 }
 
+/* in a whole conversation: a gap before each new message */
+.steps span.first { margin-left: 8px; }
+.steps span.first:first-child { margin-left: 0; }
+#thread-btn { align-self: flex-start; }
+#thread-btn[hidden] { display: none; }
+
 .steps span.done { background: var(--ink); }
 .steps span.now { background: var(--live); }
 
@@ -379,7 +385,6 @@ body {
 body[data-mode="satz"] .talk,
 body[data-mode="satz"] .send-btn,
 body[data-mode="satz"] .reply-banner,
-body[data-mode="gespraech"] #share-btn,
 body[data-mode="gespraech"] .example {
   display: none;
 }

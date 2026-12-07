@@ -9,7 +9,7 @@ Speak or type a sentence and watch it as a sequence of GIFs: for every word, the
 
 ## Conversation
 
-The installation was a conversation between two people who only saw each other's GIFs. The page keeps that: a sentence can be put into a queue, a stranger sees it as GIFs only and replies with a sentence of their own. The wording is never shown to the other side. Every message can be answered exactly once, and the reply then waits for the next answer, so a conversation grows over time, possibly between many people. Authors find replies through a private link that is kept in their browser.
+The installation was a conversation between two people who only saw each other's GIFs. The page keeps that: a sentence can be put into a queue, a stranger sees it as GIFs only and replies with a sentence of their own. The wording is never shown to the other side. Every message can be answered exactly once, and the reply then waits for the next answer, so a conversation grows over time, possibly between many people. A whole conversation can be watched and shared as one sequence of GIFs, again without any words. Authors find replies through a private link that is kept in their browser.
 
 Messages and the search cache are stored as JSON files in `DATA_DIR` (default `./data`).
 

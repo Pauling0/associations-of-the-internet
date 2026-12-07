@@ -54,6 +54,8 @@ const state = {
   sharedText: "",
   canSend: false,    // the GIFs on stage are the visitor's own, not yet sent
   replyTo: null,     // id of the foreign message being answered
+  threadId: null,    // conversation on stage (whole sequence)
+  threadOffer: null, // conversation the visitor could watch from here
   slideshowTimer: null
 };
 
@@ -85,7 +87,10 @@ const els = {
   fetchBtn: document.getElementById("fetch-btn"),
   talkStatus: document.getElementById("talk-status"),
   mine: document.getElementById("mine"),
-  mineList: document.getElementById("mine-list")
+  mineList: document.getElementById("mine-list"),
+  threads: document.getElementById("threads"),
+  threadsList: document.getElementById("threads-list"),
+  threadBtn: document.getElementById("thread-btn")
 };
 
 // ─────────────────────────────────────────────────────────────────────
@@ -245,6 +250,8 @@ async function processInput() {
 
   state.gifs = gifs;
   state.sharedText = text;
+  state.threadId = null;
+  state.threadOffer = null;
   state.canSend = true;
   updateSendButton();
   state.currentIndex = 0;
@@ -271,14 +278,15 @@ function renderCurrentGif() {
   els.gifContainer.appendChild(img);
 
   els.progress.textContent = `${state.currentIndex + 1} / ${state.gifs.length}`;
-  els.currentWord.textContent = gif.word || "";
+  els.currentWord.textContent = gif.word || gif.label || "";
 
   // One square per word: black = shown, pink = on screen now.
   if (els.steps.children.length !== state.gifs.length) {
     els.steps.replaceChildren(...state.gifs.map(() => document.createElement("span")));
   }
   [...els.steps.children].forEach((sq, i) => {
-    sq.className = i < state.currentIndex ? "done" : i === state.currentIndex ? "now" : "";
+    sq.className = (i < state.currentIndex ? "done" : i === state.currentIndex ? "now" : "") +
+      (state.gifs[i].first ? " first" : "");
   });
 }
 
@@ -361,6 +369,10 @@ function shareUrl() {
   const u = new URL(location.href);
   u.search = "";
   u.hash = "";
+  if (state.threadId) {
+    u.searchParams.set("g", state.threadId);
+    return u.toString();
+  }
   u.searchParams.set("text", state.sharedText || els.textInput.value.trim());
   u.searchParams.set("lang", state.lang === "en-US" ? "en" : "de");
   return u.toString();
@@ -453,7 +465,9 @@ function updateSendButton() {
   els.sendBtn.hidden = !state.canSend;
   els.sendBtn.textContent = state.replyTo ? "Antwort abschicken" : "In die Warteschlange schicken";
   els.replyBanner.hidden = !state.replyTo;
-  els.shareBtn.hidden = !state.sharedText;
+  const mode = document.body.dataset.mode;
+  els.shareBtn.hidden = !(state.threadId || (state.sharedText && mode === "satz"));
+  els.threadBtn.hidden = !(state.threadOffer && mode === "gespraech");
 }
 
 // Show somebody else's message: pictures only, no words.
@@ -462,6 +476,8 @@ function showForeign(message) {
   state.currentIndex = 0;
   state.canSend = false;
   state.replyTo = message.id;
+  state.threadId = null;
+  state.threadOffer = null;
   state.sharedText = "";
   els.textInput.value = "";
   updateSendButton();
@@ -509,6 +525,7 @@ async function sendMessage() {
       state.replyTo = null;
       updateSendButton();
       renderOwnMessages();
+      renderThreads();
     } else if (body.error === "already_answered") {
       setStatus("Auf diese Nachricht hat inzwischen jemand anderes geantwortet. Hol dir eine neue.", "error");
     } else if (body.error === "daily_limit") {
@@ -530,15 +547,21 @@ async function openOwnMessage(id, key) {
     const res = await fetch(`messages/${encodeURIComponent(id)}?k=${encodeURIComponent(key)}`);
     if (!res.ok) throw new Error();
     const m = await res.json();
+    const offer = m.thread && m.thread.count > 1 ? m.thread.id : null;
     if (m.reply) {
       showForeign(m.reply);
+      state.threadOffer = offer;
+      updateSendButton();
       setStatus(`Auf deinen Satz „${m.text}“ kam diese Antwort. Du kannst zurückantworten.`, "success");
     } else {
       setLang(m.lang);
       state.gifs = m.gifs;
       state.currentIndex = 0;
       state.sharedText = m.text;
+      state.threadId = null;
+      state.threadOffer = offer;
       els.textInput.value = m.text;
+      updateSendButton();
       startSlideshow();
       setStatus("Auf diesen Satz hat noch niemand geantwortet. Schau später wieder vorbei.");
     }
@@ -546,6 +569,54 @@ async function openOwnMessage(id, key) {
     setStatus("Diese Nachricht gibt es nicht mehr.", "error");
   }
 }
+
+// A whole conversation: every message's GIFs in order, without any words.
+async function showThread(id) {
+  try {
+    const res = await fetch(`threads/${encodeURIComponent(id)}`);
+    if (!res.ok) throw new Error();
+    const thread = await res.json();
+    const n = thread.messages.length;
+    state.gifs = thread.messages.flatMap((m, i) =>
+      m.gifs.map((url, k) => ({ word: "", url, first: k === 0, label: `Satz ${i + 1} von ${n}` })));
+    state.currentIndex = 0;
+    state.canSend = false;
+    state.replyTo = null;
+    state.sharedText = "";
+    state.threadId = thread.id;
+    state.threadOffer = null;
+    els.textInput.value = "";
+    updateSendButton();
+    startSlideshow();
+    setStatus(`Ein Gespräch aus ${n} Sätzen. Mit „Link kopieren“ kannst du es weitergeben.`);
+    els.gifContainer.scrollIntoView({ behavior: "smooth", block: "center" });
+  } catch {
+    setStatus("Dieses Gespräch gibt es nicht mehr.", "error");
+  }
+}
+
+async function renderThreads() {
+  try {
+    const { threads } = await (await fetch("threads")).json();
+    els.threads.hidden = threads.length === 0;
+    els.threadsList.replaceChildren(...threads.map(t => {
+      const li = document.createElement("li");
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "link-btn";
+      b.textContent = `${t.count} Sätze, zuletzt am ` +
+        new Date(t.at).toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" });
+      b.addEventListener("click", () => showThread(t.id));
+      li.appendChild(b);
+      return li;
+    }));
+  } catch {
+    els.threads.hidden = true;
+  }
+}
+
+els.threadBtn.addEventListener("click", () => showThread(state.threadOffer));
+renderThreads();
 
 // Two ways to use the page: turn one sentence into GIFs, or talk to strangers in GIFs.
 const modeButtons = document.querySelectorAll(".mode-btn");
@@ -577,9 +648,11 @@ let savedMode = "satz";
 try {
   savedMode = localStorage.getItem("aoti-mode") === "gespraech" ? "gespraech" : "satz";
 } catch {}
-setMode(params.get("m") ? "gespraech" : params.get("text") ? "satz" : savedMode);
+setMode(params.get("m") || params.get("g") ? "gespraech" : params.get("text") ? "satz" : savedMode);
 
-if (params.get("m") && params.get("k")) {
+if (params.get("g")) {
+  showThread(params.get("g"));
+} else if (params.get("m") && params.get("k")) {
   openOwnMessage(params.get("m"), params.get("k"));
 } else if (params.get("text")) {
   setLang(params.get("lang") === "en" ? "en-US" : "de-DE");
