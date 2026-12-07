@@ -25,6 +25,7 @@
 
 const crypto = require("node:crypto");
 const http = require("node:http");
+const net = require("node:net");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -36,7 +37,8 @@ const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, "data");
 const MAX_WORDS = 25;
 const MAX_OPEN_MESSAGES = 500;
 const MAX_MESSAGES = 5000;
-const MESSAGES_PER_DAY = 300;
+const MESSAGES_PER_DAY = 300;      // new conversations per day, all visitors together
+const REPLIES_PER_DAY = 1500;      // replies per day, all visitors together
 const MESSAGES_PER_IP_PER_DAY = 20;
 const CACHE_TTL_MS = (parseInt(process.env.CACHE_TTL_SECONDS, 10) || 60 * 60 * 24 * 30) * 1000;
 const MAX_CACHE_ENTRIES = 20000;
@@ -86,7 +88,7 @@ function removeMessages(ids) {
   }
   threadList = null;
 }
-let counters = { day: "", perIp: new Map(), posts: new Map(), postsTotal: 0 };
+let counters = { day: "", perIp: new Map(), posts: new Map(), postsTotal: 0, repliesTotal: 0 };
 let giphyCalls = [];                           // times of the searches in the last hour
 let blockedUntil = 0;                          // set when GIPHY itself answers 429
 
@@ -108,7 +110,7 @@ function today() {
 }
 
 function countersForToday() {
-  if (counters.day !== today()) counters = { day: today(), perIp: new Map(), posts: new Map(), postsTotal: 0 };
+  if (counters.day !== today()) counters = { day: today(), perIp: new Map(), posts: new Map(), postsTotal: 0, repliesTotal: 0 };
   return counters;
 }
 
@@ -182,10 +184,25 @@ function clientIp(req) {
   return req.socket.remoteAddress || "unknown";
 }
 
-// Limits count per visitor. An IPv6 visitor controls a whole /64, so that is the unit.
+// Limits count per visitor. An IPv6 visitor controls a whole /64, so that is the
+// unit; the address is written out in full first, so "::" spellings cannot differ.
 function visitorKey(req) {
-  const ip = clientIp(req);
-  return ip.includes(":") && !ip.startsWith("::ffff:") ? ip.split(":").slice(0, 4).join(":") : ip;
+  let ip = clientIp(req).split("%")[0].toLowerCase();
+  const mapped = ip.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  if (mapped) ip = mapped[1];
+  if (!net.isIPv6(ip)) return net.isIPv4(ip) ? ip : "unknown";
+  if (ip.includes(".")) {                       // other forms with an embedded IPv4 tail
+    const cut = ip.lastIndexOf(":") + 1;
+    const [a, b, c, d] = ip.slice(cut).split(".").map(Number);
+    ip = ip.slice(0, cut) + ((a << 8) | b).toString(16) + ":" + ((c << 8) | d).toString(16);
+  }
+  const [head, tail = ""] = ip.split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  const groups = ip.includes("::")
+    ? [...left, ...Array(8 - left.length - right.length).fill("0"), ...right]
+    : left;
+  return groups.slice(0, 4).map(g => parseInt(g, 16).toString(16)).join(":") + "::/64";
 }
 
 // ── Conversation ────────────────────────────────────────────────────
@@ -241,9 +258,10 @@ async function handlePostMessage(req, res) {
   const sent = c.posts.get(ip) || 0;
   if (sent >= MESSAGES_PER_IP_PER_DAY) return sendJson(res, 429, { error: "daily_limit" });
 
-  // A flood of new sentences must not push out everything in a day. Replies are
-  // exempt, so running conversations can always continue.
+  // A flood must not push out everything in a day. New sentences and replies
+  // have separate budgets, so a flood of one cannot stop the other.
   if (!body.replyTo && c.postsTotal >= MESSAGES_PER_DAY) return sendJson(res, 429, { error: "daily_limit" });
+  if (body.replyTo && c.repliesTotal >= REPLIES_PER_DAY) return sendJson(res, 429, { error: "daily_limit" });
   makeRoom();
 
   let parent = null;
@@ -275,7 +293,8 @@ async function handlePostMessage(req, res) {
   byId.set(message.id, message);
   threadList = null;
   c.posts.set(ip, sent + 1);
-  if (!parent) c.postsTotal += 1;
+  if (parent) c.repliesTotal += 1;
+  else c.postsTotal += 1;
   save(MESSAGES_FILE, messages);
   sendJson(res, 201, { id: message.id, key: message.key });
 }
@@ -395,6 +414,11 @@ function route(req, res) {
     return handleGif(req, res, url).catch(() => sendJson(res, 500, { error: "Internal error" }));
   }
   handleStatic(req, res, url);
+}
+
+if (require.main !== module) {
+  module.exports = { visitorKey };
+  return;
 }
 
 http.createServer((req, res) => {
