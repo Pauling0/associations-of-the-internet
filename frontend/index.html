@@ -23,8 +23,8 @@
     </header>
 
     <div class="mode-toggle" role="group" aria-label="Was möchtest du tun?">
-      <button type="button" class="btn mode-btn" data-mode="satz" aria-pressed="true">Einen Satz in GIFs verwandeln</button>
-      <button type="button" class="btn mode-btn" data-mode="gespraech" aria-pressed="false">Ein Gespräch in Bildern führen</button>
+      <button type="button" class="mode-btn" data-mode="satz" aria-pressed="true">Satz in GIFs</button>
+      <button type="button" class="mode-btn" data-mode="gespraech" aria-pressed="false">Gespräch in Bildern</button>
     </div>
 
     <section class="talk" aria-labelledby="talk-title">
@@ -112,7 +112,14 @@
           <input type="range" id="speed" min="500" max="3000" step="250" value="1500" />
           <span id="speed-label">1.5 s</span>
         </label>
+      </div>
 
+      <div class="share-row" id="share-row" hidden>
+        <button type="button" class="btn" id="export-btn">Als Video speichern</button>
+        <label class="voice-option" id="voice-option" hidden>
+          <input type="checkbox" id="voice-check" checked /> mit meiner Stimme
+        </label>
+        <button type="button" class="btn" id="native-share-btn" hidden>Video teilen</button>
         <button type="button" class="btn" id="share-btn">Link kopieren</button>
       </div>
 

@@ -56,6 +56,8 @@ const state = {
   replyTo: null,     // id of the foreign message being answered
   threadId: null,    // conversation on stage (whole sequence)
   threadOffer: null, // conversation the visitor could watch from here
+  voice: null,       // { blob, text }: the last spoken sentence, kept in this browser only
+  videoFile: null,   // the last exported video
   slideshowTimer: null
 };
 
@@ -90,7 +92,12 @@ const els = {
   mineList: document.getElementById("mine-list"),
   threads: document.getElementById("threads"),
   threadsList: document.getElementById("threads-list"),
-  threadBtn: document.getElementById("thread-btn")
+  threadBtn: document.getElementById("thread-btn"),
+  shareRow: document.getElementById("share-row"),
+  exportBtn: document.getElementById("export-btn"),
+  voiceOption: document.getElementById("voice-option"),
+  voiceCheck: document.getElementById("voice-check"),
+  nativeShareBtn: document.getElementById("native-share-btn")
 };
 
 // ─────────────────────────────────────────────────────────────────────
@@ -176,10 +183,36 @@ function setupSpeechRecognition() {
   state.recognition = recognition;
 }
 
+// While the browser transcribes, the microphone is also recorded, so the sentence
+// can be exported with the speaker's own voice. The recording never leaves the browser.
+let voiceRecorder = null;
+
+async function startVoiceCapture() {
+  state.voice = null;
+  if (!navigator.mediaDevices || !window.MediaRecorder) return;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const chunks = [];
+    voiceRecorder = new MediaRecorder(stream);
+    voiceRecorder.ondataavailable = e => chunks.push(e.data);
+    voiceRecorder.onstop = () => {
+      stream.getTracks().forEach(t => t.stop());
+      const text = els.textInput.value.trim();
+      if (chunks.length && text) state.voice = { blob: new Blob(chunks, { type: voiceRecorder.mimeType }), text };
+      voiceRecorder = null;
+      updateSendButton();
+    };
+    voiceRecorder.start();
+  } catch {
+    voiceRecorder = null;
+  }
+}
+
 function startRecording() {
   if (!state.recognition) return;
   state.recognition.lang = state.lang;
   try {
+    startVoiceCapture();
     state.recognition.start();
   } catch (err) {
     setStatus(`Mikro konnte nicht gestartet werden: ${err.message}`, "error");
@@ -187,6 +220,7 @@ function startRecording() {
 }
 
 function stopRecording() {
+  if (voiceRecorder && voiceRecorder.state === "recording") voiceRecorder.stop();
   state.isRecording = false;
   els.micBtn.classList.remove("recording");
   if (els.status.textContent === "Höre zu… sprich jetzt.") setStatus("");
@@ -225,7 +259,7 @@ async function processInput() {
   let limitError = null;
   results.forEach((r, i) => {
     if (r.status === "fulfilled" && r.value && r.value.url) {
-      gifs.push({ word: limited[i], url: r.value.url });
+      gifs.push({ word: limited[i], url: r.value.url, mp4: r.value.mp4 || null });
     } else {
       failed++;
       if (r.status === "rejected") {
@@ -297,6 +331,8 @@ function renderCurrentGif() {
 }
 
 function startSlideshow() {
+  state.videoFile = null;
+  updateSendButton();
   els.playerControls.hidden = false;
   state.isPlaying = true;
   els.playBtn.textContent = "Pause";
@@ -473,6 +509,9 @@ function updateSendButton() {
   els.replyBanner.hidden = !state.replyTo;
   const mode = document.body.dataset.mode;
   els.shareBtn.hidden = !(state.threadId || (state.sharedText && mode === "satz"));
+  els.shareRow.hidden = state.gifs.length === 0 || Boolean(state.replyTo && !state.canSend);
+  els.voiceOption.hidden = !(state.voice && state.voice.text === state.sharedText);
+  els.nativeShareBtn.hidden = !(state.videoFile && navigator.canShare && navigator.canShare({ files: [state.videoFile] }));
   els.threadBtn.hidden = !(state.threadOffer && mode === "gespraech");
 }
 
@@ -624,6 +663,144 @@ async function renderThreads() {
 els.threadBtn.addEventListener("click", () => showThread(state.threadOffer));
 renderThreads();
 
+// ─────────────────────────────────────────────────────────────────────
+// Export: the sequence as one video file, optionally with the spoken voice
+// ─────────────────────────────────────────────────────────────────────
+// Everything happens in this browser: the clips are played onto a canvas and
+// the canvas is recorded. That takes as long as the video is.
+
+const VIDEO = { w: 720, h: 720, stage: 600 };
+
+function clipUrl(gif) {
+  return gif.mp4 || gif.url.replace(/\.gif(\?|$)/, ".mp4$1");
+}
+
+function loadClip(gif) {
+  return new Promise((resolve, reject) => {
+    const v = document.createElement("video");
+    v.crossOrigin = "anonymous";
+    v.muted = true;
+    v.loop = true;
+    v.playsInline = true;
+    v.preload = "auto";
+    v.onloadeddata = () => resolve(v);
+    v.onerror = () => reject(new Error("clip"));
+    v.src = clipUrl(gif);
+  });
+}
+
+function drawFrame(ctx, clip, caption) {
+  ctx.fillStyle = "#000";
+  ctx.fillRect(0, 0, VIDEO.w, VIDEO.h);
+  const scale = Math.min(VIDEO.w / clip.videoWidth, VIDEO.stage / clip.videoHeight);
+  const w = clip.videoWidth * scale, h = clip.videoHeight * scale;
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(clip, (VIDEO.w - w) / 2, (VIDEO.stage - h) / 2, w, h);
+  if (caption) {
+    ctx.fillStyle = "#fff";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    let size = 64;
+    do {
+      ctx.font = `700 ${size}px "Pixelify Sans", monospace`;
+      size -= 4;
+    } while (ctx.measureText(caption).width > VIDEO.w - 40 && size > 20);
+    ctx.fillText(caption, VIDEO.w / 2, VIDEO.stage + (VIDEO.h - VIDEO.stage) / 2);
+  }
+}
+
+async function exportVideo() {
+  const gifs = state.gifs;
+  if (!gifs.length || !window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) {
+    setStatus("Dieser Browser kann kein Video aufnehmen. Nimm stattdessen „Link kopieren“.", "error");
+    return;
+  }
+  const mime = ["video/mp4;codecs=avc1.42E01E,mp4a.40.2", "video/mp4", "video/webm;codecs=vp9,opus", "video/webm"]
+    .find(m => MediaRecorder.isTypeSupported(m));
+  const useVoice = !els.voiceOption.hidden && els.voiceCheck.checked;
+  els.exportBtn.disabled = true;
+  clearTimeout(state.slideshowTimer);
+  state.isPlaying = false;
+  els.playBtn.textContent = "Weiter";
+  setStatus("Video wird vorbereitet…");
+
+  let audioCtx = null;
+  try {
+    const clips = await Promise.all(gifs.map(loadClip));
+    await document.fonts.load('700 64px "Pixelify Sans"');
+    const canvas = document.createElement("canvas");
+    canvas.width = VIDEO.w;
+    canvas.height = VIDEO.h;
+    const ctx = canvas.getContext("2d");
+    const stream = canvas.captureStream(30);
+
+    // Without voice every GIF gets the chosen tempo. With voice the recording sets
+    // the length, shared out by word length (the browser gives no word timings).
+    let durations = gifs.map(() => state.speedMs);
+    let voiceSource = null;
+    if (useVoice) {
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const buffer = await audioCtx.decodeAudioData(await state.voice.blob.arrayBuffer());
+      const weights = gifs.map(g => (g.word || "").length + 2);
+      const total = weights.reduce((a, b) => a + b, 0);
+      durations = weights.map(w => Math.max(350, buffer.duration * 1000 * w / total));
+      const out = audioCtx.createMediaStreamDestination();
+      voiceSource = audioCtx.createBufferSource();
+      voiceSource.buffer = buffer;
+      voiceSource.connect(out);
+      stream.addTrack(out.stream.getAudioTracks()[0]);
+    }
+
+    const chunks = [];
+    const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    recorder.ondataavailable = e => e.data.size && chunks.push(e.data);
+    const finished = new Promise(resolve => (recorder.onstop = resolve));
+    recorder.start();
+    if (voiceSource) voiceSource.start();
+
+    for (let i = 0; i < gifs.length; i++) {
+      setStatus(`Video wird aufgenommen: Bild ${i + 1} von ${gifs.length}. Lass diesen Tab solange offen.`);
+      const clip = clips[i];
+      clip.currentTime = 0;
+      await clip.play().catch(() => {});
+      const end = performance.now() + durations[i];
+      await new Promise(resolve => {
+        const tick = () => {
+          drawFrame(ctx, clip, gifs[i].word);
+          if (performance.now() < end) requestAnimationFrame(tick);
+          else resolve();
+        };
+        tick();
+      });
+      clip.pause();
+    }
+    recorder.stop();
+    await finished;
+
+    const type = (recorder.mimeType || mime || "video/webm").split(";")[0];
+    const blob = new Blob(chunks, { type });
+    state.videoFile = new File([blob], "associations." + (type.includes("mp4") ? "mp4" : "webm"), { type });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = state.videoFile.name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    setStatus("Video gespeichert. Die GIFs stammen von GIPHY.", "success");
+  } catch {
+    setStatus("Das Video konnte nicht erstellt werden. „Link kopieren“ funktioniert weiterhin.", "error");
+  }
+  if (audioCtx) audioCtx.close();
+  els.exportBtn.disabled = false;
+  updateSendButton();
+}
+
+els.exportBtn.addEventListener("click", exportVideo);
+els.nativeShareBtn.addEventListener("click", async () => {
+  try {
+    await navigator.share({ files: [state.videoFile], title: "Associations of the Internet" });
+  } catch {}
+});
+
 // Two ways to use the page: turn one sentence into GIFs, or talk to strangers in GIFs.
 const modeButtons = document.querySelectorAll(".mode-btn");
 
@@ -633,9 +810,6 @@ function setMode(mode) {
   if (mode === "satz") state.replyTo = null;
   updateSendButton();
   els.goBtn.textContent = mode === "satz" ? "GIFs zeigen" : "Meinen Satz als GIFs zeigen";
-  try {
-    localStorage.setItem("aoti-mode", mode);
-  } catch {}
 }
 
 modeButtons.forEach(b => b.addEventListener("click", () => setMode(b.dataset.mode)));
@@ -650,11 +824,8 @@ renderOwnMessages();
 
 // Opened from a link: ?m=…&k=… (own message) or ?text=…&lang=de|en (shared sentence)
 const params = new URLSearchParams(location.search);
-let savedMode = "satz";
-try {
-  savedMode = localStorage.getItem("aoti-mode") === "gespraech" ? "gespraech" : "satz";
-} catch {}
-setMode(params.get("m") || params.get("g") ? "gespraech" : params.get("text") ? "satz" : savedMode);
+// The plain sentence-to-GIF tab is the start; only conversation links open the other one.
+setMode(params.get("m") || params.get("g") ? "gespraech" : "satz");
 
 if (params.get("g")) {
   showThread(params.get("g"));

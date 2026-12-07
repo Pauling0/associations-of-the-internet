@@ -165,7 +165,12 @@ async function handleGif(req, res, url) {
 
   const first = data?.data?.[0];
   const value = first
-    ? { url: first.images?.fixed_height?.url || first.images?.original?.url || null, id: first.id, title: first.title || word }
+    ? {
+        url: first.images?.fixed_height?.url || first.images?.original?.url || null,
+        mp4: first.images?.fixed_height?.mp4 || null,   // same clip as video, used for the export
+        id: first.id,
+        title: first.title || word
+      }
     : { url: null, id: null, title: word };
 
   if (cache.size >= MAX_CACHE_ENTRIES) cache.delete(cache.keys().next().value);
