@@ -232,8 +232,13 @@ async function handlePostMessage(req, res) {
     parent = messages.find(m => m.id === body.replyTo);
     if (!parent) return sendJson(res, 404, { error: "Message not found" });
     if (parent.replyId) return sendJson(res, 409, { error: "already_answered" });
-  } else if (messages.filter(m => !m.replyId).length >= MAX_OPEN_MESSAGES) {
-    return sendJson(res, 429, { error: "queue_full" });
+  } else {
+    // Too many sentences waiting: the one that has waited longest without any answer gives way.
+    while (messages.filter(m => !m.replyId).length >= MAX_OPEN_MESSAGES) {
+      const i = messages.findIndex(m => !m.replyId && !m.replyTo);
+      if (i === -1) break;
+      messages.splice(i, 1);
+    }
   }
 
   const message = {
