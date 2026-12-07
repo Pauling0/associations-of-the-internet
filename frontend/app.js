@@ -244,7 +244,13 @@ async function processInput() {
   }
 
   if (gifs.length === 0) {
-    setStatus("Zu diesen Wörtern gibt es keine GIFs. Versuch es mit einem anderen Satz.", "error");
+    // "No result" and "the lookup itself failed" are different problems.
+    const broken = results.some(r => r.status === "rejected");
+    setStatus(broken
+      ? (location.protocol === "file:"
+        ? "Die Seite ist als Datei geöffnet. Die GIF-Suche läuft nur über den Server, lokal unter http://localhost:8080."
+        : "Die GIF-Suche ist gerade nicht erreichbar. Versuch es gleich noch einmal.")
+      : "Zu diesen Wörtern gibt es keine GIFs. Versuch es mit einem anderen Satz.", "error");
     return;
   }
 
